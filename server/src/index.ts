@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
@@ -10,6 +10,9 @@ import { createUserRepository } from './repositories/userRepository.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load repo-root .env even when npm runs with cwd=server/. Existing env vars still win.
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 async function main(): Promise<void> {
   const config = loadConfig();

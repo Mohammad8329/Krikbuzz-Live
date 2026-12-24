@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,9 @@ import { createPool } from './pool.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load repo-root .env even when npm runs with cwd=server/. Existing env vars still win.
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 export function defaultMigrationsDir(): string {
   // Works from both server/src/db/migrate.ts and server/dist/db/migrate.js.
