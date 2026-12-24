@@ -15,8 +15,8 @@ Check: unit tests for wides, no-balls, wickets, over end, innings end, loop.
 Check: against the LIVE link, all under 1 s; turn off network, reconnect, no missing seq.
 
 ## Phase 4: predictions and chat (Thu 24)
-- [ ] Predictions, locking, scoring, leaderboard
-- [ ] Chat, rate limit, moderation
+- [x] Predictions, locking, scoring, leaderboard
+- [x] Chat, rate limit, moderation
 Check: locked over rejected; duplicate 409; 6th message 429; abuse 422.
 
 ## Phase 5: AI (Fri 25)

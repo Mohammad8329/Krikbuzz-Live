@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeScoreboard,
+  type ChatMessage,
+  type LeaderboardEntry,
+  type LeaderboardResponse,
   type MatchesResponse,
   type MatchSummary,
   type Scoreboard,
@@ -23,8 +26,12 @@ export interface MatchFeedResult {
   reconnectAttempt: number;
   stream: BallStreamState;
   scoreboard: Scoreboard | null;
+  chatMessages: ChatMessage[];
+  leaderboard: LeaderboardEntry[];
   retryNow: () => void;
 }
+
+const MAX_CHAT_ITEMS = 100;
 
 function buildWsUrl(matchId: string, since: number): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -38,22 +45,32 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [stream, setStream] = useState<BallStreamState>(createEmptyBallStreamState);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [retryTick, setRetryTick] = useState(0);
 
   const streamRef = useRef<BallStreamState>(createEmptyBallStreamState());
+  const seenChatIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
 
-    fetch('/api/matches')
-      .then(async (res) => {
+    Promise.all([
+      fetch('/api/matches').then(async (res) => {
         if (!res.ok) {
           throw new Error(`Could not load matches (HTTP ${res.status})`);
         }
-        const data = (await res.json()) as MatchesResponse;
-        const found = data.matches.find((m) => m.id === matchId) ?? data.matches[0] ?? null;
+        return (await res.json()) as MatchesResponse;
+      }),
+      fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`)
+        .then(async (res) => (res.ok ? ((await res.json()) as LeaderboardResponse) : null))
+        .catch(() => null),
+    ])
+      .then(([matchesData, boardData]) => {
+        const found =
+          matchesData.matches.find((m) => m.id === matchId) ?? matchesData.matches[0] ?? null;
         if (!active) return;
         if (!found) {
           setError('No live match found.');
@@ -61,6 +78,9 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
           return;
         }
         setMatch(found);
+        if (boardData) {
+          setLeaderboard(boardData.leaderboard);
+        }
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -127,21 +147,33 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
           return;
         }
 
-        if (parsed.type !== 'ball') {
+        if (parsed.type === 'ball') {
+          const result = applyBall(streamRef.current, parsed.ball);
+          if (result.status === 'duplicate') {
+            return;
+          }
+          if (result.status === 'gap') {
+            // Force immediate reconnect from last consecutive seq to fill the gap.
+            ws.close();
+            return;
+          }
+          streamRef.current = result.state;
+          setStream(result.state);
           return;
         }
 
-        const result = applyBall(streamRef.current, parsed.ball);
-        if (result.status === 'duplicate') {
+        if (parsed.type === 'chat') {
+          if (seenChatIdsRef.current.has(parsed.message.id)) {
+            return;
+          }
+          seenChatIdsRef.current.add(parsed.message.id);
+          setChatMessages((prev) => [...prev, parsed.message].slice(-MAX_CHAT_ITEMS));
           return;
         }
-        if (result.status === 'gap') {
-          // Force immediate reconnect from last consecutive seq to fill the gap.
-          ws.close();
-          return;
+
+        if (parsed.type === 'leaderboard') {
+          setLeaderboard(parsed.leaderboard);
         }
-        streamRef.current = result.state;
-        setStream(result.state);
       };
 
       ws.onclose = () => {
@@ -190,6 +222,8 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
     reconnectAttempt,
     stream,
     scoreboard,
+    chatMessages,
+    leaderboard,
     retryNow: () => setRetryTick((t) => t + 1),
   };
 }

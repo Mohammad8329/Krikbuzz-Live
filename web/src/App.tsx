@@ -1,18 +1,24 @@
 import { type FormEvent, useState } from 'react';
-import type {
-  AuthResponse,
-  ErrorResponse,
-  PublicUser,
-  SimulateAction,
-  SimulateResponse,
+import {
+  getNextOpenOver,
+  PREDICTION_BUCKETS,
+  type AuthResponse,
+  type ErrorResponse,
+  type PredictionBucket,
+  type PredictionResponse,
+  type PublicUser,
+  type SimulateAction,
+  type SimulateResponse,
 } from '@krikbuzz/shared';
 import { useMatchFeed } from './hooks/useMatchFeed';
 import { describeBall, formatBallBadge } from './lib/ballStream';
 
 type AuthMode = 'login' | 'signup';
+type ActiveTab = 'feed' | 'predict' | 'chat' | 'board';
 
 const DEMO_MATCH_ID = 'demo';
 const MAX_FEED_ITEMS = 50;
+const MAX_CHAT_LEN = 300;
 const TOKEN_KEY = 'krikbuzz_token';
 const USER_KEY = 'krikbuzz_user';
 
@@ -27,7 +33,9 @@ function readStoredUser(): PublicUser | null {
 
 export function App() {
   const feed = useMatchFeed(DEMO_MATCH_ID);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('feed');
 
+  // Auth state
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -37,6 +45,16 @@ export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
   const [user, setUser] = useState<PublicUser | null>(readStoredUser);
   const [simResult, setSimResult] = useState<string | null>(null);
+
+  // Prediction state
+  const [bucket, setBucket] = useState<PredictionBucket>('6-10');
+  const [predSubmitting, setPredSubmitting] = useState(false);
+  const [predStatus, setPredStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  // Chat state
+  const [chatText, setChatText] = useState('');
+  const [chatSubmitting, setChatSubmitting] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   const activeInnings = feed.scoreboard
     ? feed.scoreboard.innings[feed.scoreboard.currentInnings - 1] ?? feed.scoreboard.innings[0]
@@ -55,7 +73,11 @@ export function App() {
       b.over === currentOverNumber,
   );
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  const nextOpenOver = feed.scoreboard
+    ? getNextOpenOver(feed.stream.cycleBalls, feed.scoreboard.currentInnings)
+    : null;
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setAuthError(null);
     setSimResult(null);
@@ -96,6 +118,8 @@ export function App() {
     setUser(null);
     setSimResult(null);
     setAuthError(null);
+    setPredStatus(null);
+    setChatError(null);
   }
 
   async function sendSimulate(action: SimulateAction) {
@@ -123,6 +147,74 @@ export function App() {
       );
     } catch {
       setSimResult('Network error while calling /simulate');
+    }
+  }
+
+  async function handlePredictionSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token || !nextOpenOver) return;
+    setPredStatus(null);
+    setPredSubmitting(true);
+
+    try {
+      const res = await fetch(`/api/matches/${DEMO_MATCH_ID}/predictions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          innings: nextOpenOver.innings,
+          over: nextOpenOver.over,
+          bucket,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({ error: 'Failed' }))) as ErrorResponse;
+        setPredStatus({ kind: 'error', text: errBody.error || `HTTP ${res.status}` });
+        return;
+      }
+      const body = (await res.json()) as PredictionResponse;
+      setPredStatus({
+        kind: 'ok',
+        text: `Locked in "${body.prediction.bucket}" for Innings ${body.prediction.innings}, Over ${body.prediction.over}.`,
+      });
+    } catch {
+      setPredStatus({ kind: 'error', text: 'Network error while saving prediction.' });
+    } finally {
+      setPredSubmitting(false);
+    }
+  }
+
+  async function handleChatSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token) return;
+    const trimmed = chatText.trim();
+    if (!trimmed) return;
+
+    setChatError(null);
+    setChatSubmitting(true);
+    try {
+      const res = await fetch(`/api/matches/${DEMO_MATCH_ID}/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ text: trimmed }),
+      });
+
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({ error: 'Failed' }))) as ErrorResponse;
+        setChatError(errBody.error || `HTTP ${res.status}`);
+        return;
+      }
+
+      setChatText('');
+    } catch {
+      setChatError('Network error while sending message.');
+    } finally {
+      setChatSubmitting(false);
     }
   }
 
@@ -223,39 +315,218 @@ export function App() {
             )}
           </section>
 
-          <section className="card" aria-label="Ball by ball feed">
-            <div className="section-head">
-              <h2>Ball-by-ball</h2>
-              <span className="muted-small">
-                {recentBalls.length > 0 ? `Latest ${recentBalls.length}` : 'Waiting for ball…'}
-              </span>
-            </div>
+          <nav className="nav-tabs" role="tablist" aria-label="Match sections">
+            {(
+              [
+                ['feed', 'Feed'],
+                ['predict', 'Predict'],
+                ['chat', 'Chat'],
+                ['board', 'Leaders'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === key}
+                className={activeTab === key ? 'nav-tab active' : 'nav-tab'}
+                onClick={() => setActiveTab(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
 
-            {recentBalls.length === 0 ? (
-              <p className="muted">No deliveries yet for this cycle. Next ball arrives shortly.</p>
-            ) : (
-              <ol className="ball-list">
-                {recentBalls.map((ball) => {
-                  const badge = formatBallBadge(ball);
-                  return (
-                    <li key={ball.seq} className="ball-item">
-                      <span className="ball-over">
-                        {ball.over}.{ball.ball}
-                      </span>
-                      <span className={`ball-pill tone-${badge.tone}`}>{badge.label}</span>
-                      <div className="ball-text">
-                        <strong>
-                          {ball.bowler} to {ball.batter}
-                        </strong>
-                        <span>{describeBall(ball)}</span>
+          {activeTab === 'feed' && (
+            <section className="card" aria-label="Ball by ball feed">
+              <div className="section-head">
+                <h2>Ball-by-ball</h2>
+                <span className="muted-small">
+                  {recentBalls.length > 0 ? `Latest ${recentBalls.length}` : 'Waiting for ball…'}
+                </span>
+              </div>
+
+              {recentBalls.length === 0 ? (
+                <p className="muted">No deliveries yet for this cycle. Next ball arrives shortly.</p>
+              ) : (
+                <ol className="ball-list">
+                  {recentBalls.map((ball) => {
+                    const badge = formatBallBadge(ball);
+                    return (
+                      <li key={ball.seq} className="ball-item">
+                        <span className="ball-over">
+                          {ball.over}.{ball.ball}
+                        </span>
+                        <span className={`ball-pill tone-${badge.tone}`}>{badge.label}</span>
+                        <div className="ball-text">
+                          <strong>
+                            {ball.bowler} to {ball.batter}
+                          </strong>
+                          <span>{describeBall(ball)}</span>
+                        </div>
+                        <span className="ball-seq">#{ball.seq}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'predict' && (
+            <section className="card" aria-label="Over predictions">
+              <div className="section-head">
+                <h2>Predict next over</h2>
+                <span className="muted-small">Exact 10 pts · Adjacent 3 pts</span>
+              </div>
+
+              {!user ? (
+                <p className="muted">Sign in below to submit your prediction.</p>
+              ) : !nextOpenOver ? (
+                <p className="muted">No more overs left to predict in this cycle.</p>
+              ) : (
+                <form onSubmit={handlePredictionSubmit} className="form">
+                  <p className="field-summary">
+                    Open for prediction:{' '}
+                    <strong>
+                      Innings {nextOpenOver.innings} · Over {nextOpenOver.over}
+                    </strong>
+                  </p>
+                  <fieldset className="bucket-grid">
+                    <legend className="sr-only">Runs bucket for over {nextOpenOver.over}</legend>
+                    {PREDICTION_BUCKETS.map((option) => (
+                      <label
+                        key={option}
+                        className={bucket === option ? 'bucket-option selected' : 'bucket-option'}
+                      >
+                        <input
+                          type="radio"
+                          name="bucket"
+                          value={option}
+                          checked={bucket === option}
+                          onChange={() => setBucket(option)}
+                        />
+                        <span>{option} runs</span>
+                      </label>
+                    ))}
+                  </fieldset>
+
+                  {predStatus && (
+                    <p
+                      className={predStatus.kind === 'error' ? 'error' : 'success'}
+                      role={predStatus.kind === 'error' ? 'alert' : 'status'}
+                    >
+                      {predStatus.text}
+                    </p>
+                  )}
+
+                  <button type="submit" className="btn-primary" disabled={predSubmitting}>
+                    {predSubmitting ? 'Submitting…' : `Lock Over ${nextOpenOver.over} prediction`}
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'chat' && (
+            <section className="card" aria-label="Fan chat">
+              <div className="section-head">
+                <h2>Fan chat</h2>
+                <span className="muted-small">Max 5 msgs / 10 s</span>
+              </div>
+
+              {feed.chatMessages.length === 0 ? (
+                <p className="muted">No messages yet. Say hello!</p>
+              ) : (
+                <ol className="chat-list" aria-live="polite">
+                  {feed.chatMessages.map((msg) => (
+                    <li key={msg.id} className="chat-item">
+                      <div className="chat-meta">
+                        <strong>{msg.userName}</strong>
+                        <span className="muted-small">
+                          {new Date(msg.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
                       </div>
-                      <span className="ball-seq">#{ball.seq}</span>
+                      <p className="chat-text">{msg.text}</p>
                     </li>
-                  );
-                })}
-              </ol>
-            )}
-          </section>
+                  ))}
+                </ol>
+              )}
+
+              {!user ? (
+                <p className="muted chat-signin-hint">Sign in below to join the chat.</p>
+              ) : (
+                <form onSubmit={handleChatSubmit} className="chat-form">
+                  <label className="sr-only" htmlFor="chat-input">
+                    Chat message
+                  </label>
+                  <input
+                    id="chat-input"
+                    type="text"
+                    value={chatText}
+                    onChange={(e) => setChatText(e.target.value)}
+                    placeholder="Type a message…"
+                    maxLength={MAX_CHAT_LEN}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={chatSubmitting || chatText.trim().length === 0}
+                  >
+                    {chatSubmitting ? '…' : 'Send'}
+                  </button>
+                </form>
+              )}
+              {user && (
+                <span className="muted-small char-count">
+                  {chatText.length}/{MAX_CHAT_LEN}
+                </span>
+              )}
+              {chatError && (
+                <p className="error chat-error" role="alert">
+                  {chatError}
+                </p>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'board' && (
+            <section className="card" aria-label="Leaderboard">
+              <div className="section-head">
+                <h2>Leaderboard</h2>
+                <span className="muted-small">Live standings</span>
+              </div>
+
+              {feed.leaderboard.length === 0 ? (
+                <p className="muted">No predictions yet. Be the first on the board!</p>
+              ) : (
+                <table className="board-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">Fan</th>
+                      <th scope="col" className="num">Preds</th>
+                      <th scope="col" className="num">Pts</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {feed.leaderboard.map((entry) => (
+                      <tr key={entry.userId}>
+                        <td>{entry.rank}</td>
+                        <td>{entry.name}</td>
+                        <td className="num">{entry.predictions}</td>
+                        <td className="num"><strong>{entry.points}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+          )}
         </>
       )}
 
@@ -320,7 +591,7 @@ export function App() {
                 </button>
               </div>
 
-              <form onSubmit={handleSubmit} className="form">
+              <form onSubmit={handleAuthSubmit} className="form">
                 {mode === 'signup' && (
                   <label className="field">
                     <span>Name</span>
