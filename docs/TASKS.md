@@ -10,8 +10,8 @@ Check: live /api/health works; a fan gets 403 on /simulate.
 Check: unit tests for wides, no-balls, wickets, over end, innings end, loop.
 
 ## Phase 3: realtime (Wed 23)
-- [ ] /ws with replay then live; client reconnect with backoff; scoreboard and feed
-- [ ] `scripts/loadtest.ts`: 50 clients, reports max latency, gaps and duplicates
+- [x] /ws with replay then live; client reconnect with backoff; scoreboard and feed
+- [x] `scripts/loadtest.ts`: 50 clients, reports max latency, gaps and duplicates
 Check: against the LIVE link, all under 1 s; turn off network, reconnect, no missing seq.
 
 ## Phase 4: predictions and chat (Thu 24)

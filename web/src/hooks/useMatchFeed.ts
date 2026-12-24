@@ -1,0 +1,195 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  computeScoreboard,
+  type MatchesResponse,
+  type MatchSummary,
+  type Scoreboard,
+  type WsServerMessage,
+} from '@krikbuzz/shared';
+import {
+  applyBall,
+  computeReconnectDelayMs,
+  createEmptyBallStreamState,
+  type BallStreamState,
+} from '../lib/ballStream';
+
+export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'error';
+
+export interface MatchFeedResult {
+  match: MatchSummary | null;
+  loading: boolean;
+  error: string | null;
+  connection: ConnectionStatus;
+  reconnectAttempt: number;
+  stream: BallStreamState;
+  scoreboard: Scoreboard | null;
+  retryNow: () => void;
+}
+
+function buildWsUrl(matchId: string, since: number): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+}
+
+export function useMatchFeed(matchId: string): MatchFeedResult {
+  const [match, setMatch] = useState<MatchSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [connection, setConnection] = useState<ConnectionStatus>('connecting');
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [stream, setStream] = useState<BallStreamState>(createEmptyBallStreamState);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const streamRef = useRef<BallStreamState>(createEmptyBallStreamState());
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    fetch('/api/matches')
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`Could not load matches (HTTP ${res.status})`);
+        }
+        const data = (await res.json()) as MatchesResponse;
+        const found = data.matches.find((m) => m.id === matchId) ?? data.matches[0] ?? null;
+        if (!active) return;
+        if (!found) {
+          setError('No live match found.');
+          setLoading(false);
+          return;
+        }
+        setMatch(found);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Unable to reach match server.');
+        setLoading(false);
+        setConnection('error');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [matchId, retryTick]);
+
+  useEffect(() => {
+    if (!match) return;
+
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    function clearTimer() {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (disposed) return;
+      clearTimer();
+      attempt += 1;
+      setReconnectAttempt(attempt);
+      setConnection('reconnecting');
+      const delay = computeReconnectDelayMs(attempt - 1);
+      reconnectTimer = window.setTimeout(connect, delay);
+    }
+
+    function connect() {
+      if (disposed) return;
+      clearTimer();
+
+      const since = streamRef.current.lastSeq;
+      setConnection(attempt === 0 ? 'connecting' : 'reconnecting');
+
+      const ws = new WebSocket(buildWsUrl(match!.id, since));
+      socket = ws;
+
+      ws.onopen = () => {
+        if (disposed || socket !== ws) return;
+        attempt = 0;
+        setReconnectAttempt(0);
+        setConnection('live');
+        setError(null);
+      };
+
+      ws.onmessage = (event) => {
+        if (disposed || socket !== ws) return;
+        let parsed: WsServerMessage;
+        try {
+          parsed = JSON.parse(String(event.data)) as WsServerMessage;
+        } catch {
+          return;
+        }
+
+        if (parsed.type !== 'ball') {
+          return;
+        }
+
+        const result = applyBall(streamRef.current, parsed.ball);
+        if (result.status === 'duplicate') {
+          return;
+        }
+        if (result.status === 'gap') {
+          // Force immediate reconnect from last consecutive seq to fill the gap.
+          ws.close();
+          return;
+        }
+        streamRef.current = result.state;
+        setStream(result.state);
+      };
+
+      ws.onclose = () => {
+        if (disposed || socket !== ws) return;
+        scheduleReconnect();
+      };
+
+      ws.onerror = () => {
+        if (disposed || socket !== ws) return;
+        ws.close();
+      };
+    }
+
+    function handleOnline() {
+      if (disposed) return;
+      if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+        attempt = 0;
+        connect();
+      }
+    }
+
+    window.addEventListener('online', handleOnline);
+    connect();
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('online', handleOnline);
+      clearTimer();
+      socket?.close();
+    };
+  }, [match]);
+
+  const scoreboard = useMemo(() => {
+    if (!match) return null;
+    if (stream.cycleBalls.length === 0) {
+      return match.scoreboard;
+    }
+    return computeScoreboard(stream.cycleBalls, match.teams, stream.currentCycle);
+  }, [match, stream]);
+
+  return {
+    match,
+    loading,
+    error,
+    connection,
+    reconnectAttempt,
+    stream,
+    scoreboard,
+    retryNow: () => setRetryTick((t) => t + 1),
+  };
+}
