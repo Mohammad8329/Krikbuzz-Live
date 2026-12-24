@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import WebSocket from 'ws';
 
 interface Args {
@@ -61,17 +62,28 @@ function toHttpBase(httpOrWsUrl: string): string {
   return `http://${httpOrWsUrl}`;
 }
 
-async function fetchLatestSeq(baseUrl: string, matchId: string): Promise<number> {
+async function fetchLatestSeqAndSkew(
+  baseUrl: string,
+  matchId: string,
+): Promise<{ lastSeq: number; estimatedSkewMs: number | null }> {
+  const t0 = Date.now();
   const res = await fetch(`${toHttpBase(baseUrl)}/api/matches`);
+  const t1 = Date.now();
   if (!res.ok) {
     throw new Error(`Failed to fetch /api/matches (HTTP ${res.status})`);
   }
+
+  // HTTP Date header only has 1s resolution, so this is an approximate indicator of clock skew.
+  const dateHeader = res.headers.get('date');
+  const serverMs = dateHeader ? Date.parse(dateHeader) : Number.NaN;
+  const estimatedSkewMs = Number.isFinite(serverMs) ? Math.round((t0 + t1) / 2 - serverMs) : null;
+
   const body = (await res.json()) as { matches: Array<{ id: string; lastSeq: number }> };
   const match = body.matches.find((m) => m.id === matchId);
   if (!match) {
     throw new Error(`Match "${matchId}" not found on server`);
   }
-  return match.lastSeq;
+  return { lastSeq: match.lastSeq, estimatedSkewMs };
 }
 
 interface ClientStats {
@@ -82,27 +94,46 @@ interface ClientStats {
   errors: number;
   lastSeq: number;
   seen: Set<number>;
-  latenciesMs: number[];
+  rawLatenciesMs: number[];
+  pingRttsMs: number[];
 }
 
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
-  return sorted[Math.max(0, idx)] ?? 0;
+  return Math.round(sorted[Math.max(0, idx)] ?? 0);
+}
+
+function summarize(values: number[]): { count: number; avg: number; p95: number; max: number } {
+  if (values.length === 0) {
+    return { count: 0, avg: 0, p95: 0, max: 0 };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const avg = Math.round(sorted.reduce((sum, v) => sum + v, 0) / sorted.length);
+  return {
+    count: sorted.length,
+    avg,
+    p95: percentile(sorted, 95),
+    max: Math.round(sorted[sorted.length - 1]!),
+  };
 }
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const since =
-    args.since !== undefined ? args.since : await fetchLatestSeq(args.url, args.matchId);
+  const { lastSeq: serverLastSeq, estimatedSkewMs } = await fetchLatestSeqAndSkew(
+    args.url,
+    args.matchId,
+  );
+  const since = args.since !== undefined ? args.since : serverLastSeq;
   const wsUrl = `${toWsBase(args.url)}/ws?matchId=${encodeURIComponent(args.matchId)}&since=${since}`;
 
-  console.log(
-    `Load test: ${args.clients} clients -> ${wsUrl} for ${args.durationSec}s`,
-  );
+  console.log(`Load test: ${args.clients} clients -> ${wsUrl} for ${args.durationSec}s`);
 
   const stats: ClientStats[] = [];
   const sockets: WebSocket[] = [];
+  const pingTimers: Array<ReturnType<typeof setInterval>> = [];
+  // Track local arrival times per live seq (producedAt present) to compute server fan-out spread.
+  const arrivalTimesBySeq = new Map<number, number[]>();
 
   for (let i = 0; i < args.clients; i++) {
     const client: ClientStats = {
@@ -113,18 +144,44 @@ async function main(): Promise<void> {
       errors: 0,
       lastSeq: since,
       seen: new Set<number>(),
-      latenciesMs: [],
+      rawLatenciesMs: [],
+      pingRttsMs: [],
     };
     stats.push(client);
 
     const ws = new WebSocket(wsUrl);
     sockets.push(ws);
 
+    const pendingPings = new Map<string, number>();
+    let pingCounter = 0;
+
+    const sendPing = () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const id = String(++pingCounter);
+      pendingPings.set(id, performance.now());
+      ws.ping(id);
+    };
+
     ws.on('open', () => {
       client.connected = true;
+      sendPing();
+      const timer = setInterval(sendPing, 5000);
+      pingTimers.push(timer);
+    });
+
+    ws.on('pong', (payload) => {
+      const id = payload.toString();
+      const sentAt = pendingPings.get(id);
+      if (sentAt !== undefined) {
+        pendingPings.delete(id);
+        client.pingRttsMs.push(performance.now() - sentAt);
+      }
     });
 
     ws.on('message', (data) => {
+      const arrivedAtPerf = performance.now();
+      const arrivedAtWall = Date.now();
+
       let msg: { type?: string; seq?: number; producedAt?: number };
       try {
         msg = JSON.parse(data.toString()) as {
@@ -156,8 +213,13 @@ async function main(): Promise<void> {
       }
 
       if (typeof msg.producedAt === 'number') {
-        const latency = Math.max(0, Date.now() - msg.producedAt);
-        client.latenciesMs.push(latency);
+        client.rawLatenciesMs.push(arrivedAtWall - msg.producedAt);
+        let arrivals = arrivalTimesBySeq.get(msg.seq);
+        if (!arrivals) {
+          arrivals = [];
+          arrivalTimesBySeq.set(msg.seq, arrivals);
+        }
+        arrivals.push(arrivedAtPerf);
       }
     });
 
@@ -168,6 +230,9 @@ async function main(): Promise<void> {
 
   await new Promise((resolve) => setTimeout(resolve, args.durationSec * 1000));
 
+  for (const timer of pingTimers) {
+    clearInterval(timer);
+  }
   for (const ws of sockets) {
     ws.close();
   }
@@ -178,35 +243,59 @@ async function main(): Promise<void> {
   const totalDuplicates = stats.reduce((sum, s) => sum + s.duplicates, 0);
   const totalGaps = stats.reduce((sum, s) => sum + s.gaps, 0);
   const totalErrors = stats.reduce((sum, s) => sum + s.errors, 0);
-  const allLatencies = stats.flatMap((s) => s.latenciesMs).sort((a, b) => a - b);
 
-  const avgLatency =
-    allLatencies.length > 0
-      ? Math.round(allLatencies.reduce((sum, v) => sum + v, 0) / allLatencies.length)
-      : 0;
-  const p95Latency = percentile(allLatencies, 95);
-  const maxLatency = allLatencies.length > 0 ? allLatencies[allLatencies.length - 1]! : 0;
+  const rawSummary = summarize(stats.flatMap((s) => s.rawLatenciesMs));
+  const rttSummary = summarize(stats.flatMap((s) => s.pingRttsMs));
+  const oneWayEstSummary = summarize(stats.flatMap((s) => s.pingRttsMs.map((rtt) => rtt / 2)));
+
+  const fanoutSpreads: number[] = [];
+  for (const arrivals of arrivalTimesBySeq.values()) {
+    if (arrivals.length >= 2) {
+      const min = Math.min(...arrivals);
+      const max = Math.max(...arrivals);
+      fanoutSpreads.push(max - min);
+    }
+  }
+  const fanoutSummary = summarize(fanoutSpreads);
 
   console.log('\n--- Load Test Summary ---');
-  console.log(`Connected clients : ${connectedCount}/${args.clients}`);
-  console.log(`Total balls recv  : ${totalReceived}`);
-  console.log(`Total gaps        : ${totalGaps}`);
-  console.log(`Total duplicates  : ${totalDuplicates}`);
-  console.log(`Socket errors     : ${totalErrors}`);
-  console.log(`Latency samples   : ${allLatencies.length}`);
-  console.log(`Avg latency (ms)  : ${avgLatency}`);
-  console.log(`P95 latency (ms)  : ${p95Latency}`);
-  console.log(`Max latency (ms)  : ${maxLatency}`);
+  console.log(`Connected clients       : ${connectedCount}/${args.clients}`);
+  console.log(`Total balls recv        : ${totalReceived}`);
+  console.log(`Total gaps              : ${totalGaps}`);
+  console.log(`Total duplicates        : ${totalDuplicates}`);
+  console.log(`Socket errors           : ${totalErrors}`);
+  console.log('\n--- Skew-free Latency (local monotonic clock) ---');
+  console.log(
+    `WS ping RTT (ms)        : avg=${rttSummary.avg}, p95=${rttSummary.p95}, max=${rttSummary.max} (${rttSummary.count} samples)`,
+  );
+  console.log(
+    `Est. one-way RTT/2 (ms) : avg=${oneWayEstSummary.avg}, p95=${oneWayEstSummary.p95}, max=${oneWayEstSummary.max}`,
+  );
+  console.log(
+    `Fan-out spread/seq (ms) : avg=${fanoutSummary.avg}, p95=${fanoutSummary.p95}, max=${fanoutSummary.max} (${fanoutSummary.count} live balls)`,
+  );
+  console.log('\n--- Cross-clock Raw Diff (includes PC-vs-server skew) ---');
+  console.log(
+    `Raw wall-clock diff (ms): avg=${rawSummary.avg}, p95=${rawSummary.p95}, max=${rawSummary.max} (${rawSummary.count} samples)`,
+  );
+  if (estimatedSkewMs !== null) {
+    console.log(`Est. clock skew (HTTP)  : ${estimatedSkewMs}ms (±500ms HTTP Date resolution)`);
+  }
 
+  // Use skew-free measurements for pass/fail: all clients connected, zero gaps/dups/errors,
+  // and estimated one-way delivery latency + fan-out spread under 1000ms.
+  const estMaxDeliveryMs = oneWayEstSummary.max + fanoutSummary.max;
   const passed =
     connectedCount === args.clients &&
     totalGaps === 0 &&
     totalDuplicates === 0 &&
     totalErrors === 0 &&
     totalReceived > 0 &&
-    maxLatency < 1000;
+    oneWayEstSummary.count > 0 &&
+    estMaxDeliveryMs < 1000;
 
-  console.log(`Result            : ${passed ? 'PASS' : 'FAIL'}`);
+  console.log(`\nEst. max delivery (ms)  : ${estMaxDeliveryMs} (target < 1000)`);
+  console.log(`Result                  : ${passed ? 'PASS' : 'FAIL'}`);
   if (!passed) {
     process.exitCode = 1;
   }
