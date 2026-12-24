@@ -1,0 +1,147 @@
+import type { BallRecord } from '@krikbuzz/shared';
+import {
+  DEFAULT_SIMULATOR_INTERVAL_MS,
+  DEFAULT_SIMULATOR_SEED,
+  MAX_CYCLES_TO_KEEP,
+} from '../domain/demoMatch.js';
+import {
+  advanceSimulation,
+  createInitialSimulationState,
+  type SimulationState,
+} from '../domain/simulator.js';
+import type { MatchRepository } from '../repositories/matchRepository.js';
+
+export interface SimulatorManagerOptions {
+  matchRepository: MatchRepository;
+  intervalMs?: number;
+  seed?: number;
+  onBall?: (ball: BallRecord) => void | Promise<void>;
+}
+
+export interface SimulatorManager {
+  isRunning(matchId: string): boolean;
+  start(matchId: string): Promise<boolean>;
+  stop(matchId: string): Promise<boolean>;
+  step(matchId: string): Promise<BallRecord | null>;
+  stopAll(): void;
+}
+
+export function createSimulatorManager(options: SimulatorManagerOptions): SimulatorManager {
+  const intervalMs = options.intervalMs ?? DEFAULT_SIMULATOR_INTERVAL_MS;
+  const seed = options.seed ?? DEFAULT_SIMULATOR_SEED;
+  const repo = options.matchRepository;
+
+  const states = new Map<string, SimulationState>();
+  const timers = new Map<string, ReturnType<typeof setInterval>>();
+  const chains = new Map<string, Promise<unknown>>();
+
+  function serialize<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = chains.get(matchId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    chains.set(matchId, next);
+    return next;
+  }
+
+  async function ensureState(matchId: string): Promise<SimulationState | null> {
+    const existing = states.get(matchId);
+    if (existing) {
+      return existing;
+    }
+
+    const match = await repo.findMatchById(matchId);
+    if (!match) {
+      return null;
+    }
+
+    const lastSeq = await repo.getLastSeq(matchId);
+    const cycleBalls = await repo.getBallsForCycle(matchId, match.cycle);
+    const state = createInitialSimulationState(
+      { matchId: match.id, teams: match.teams, players: match.players },
+      match.cycle,
+      lastSeq,
+      cycleBalls,
+      seed,
+    );
+    states.set(matchId, state);
+    return state;
+  }
+
+  async function stepInternal(matchId: string): Promise<BallRecord | null> {
+    const state = await ensureState(matchId);
+    if (!state) {
+      return null;
+    }
+
+    const result = advanceSimulation(state);
+    const saved = await repo.insertBall(result.ball);
+    states.set(matchId, result.nextState);
+
+    if (result.startedNewCycle) {
+      const status = timers.has(matchId) ? 'live' : 'paused';
+      await repo.updateMatchState(matchId, result.nextState.cycle, status);
+      await repo.pruneOldCycles(matchId, result.nextState.cycle, MAX_CYCLES_TO_KEEP);
+    }
+
+    if (options.onBall) {
+      await options.onBall(saved);
+    }
+
+    return saved;
+  }
+
+  return {
+    isRunning(matchId: string): boolean {
+      return timers.has(matchId);
+    },
+
+    async start(matchId: string): Promise<boolean> {
+      const match = await repo.findMatchById(matchId);
+      if (!match) {
+        return false;
+      }
+
+      if (!timers.has(matchId)) {
+        const state = await serialize(matchId, () => ensureState(matchId));
+        if (state) {
+          await repo.updateMatchState(matchId, state.cycle, 'live');
+        }
+        const timer = setInterval(() => {
+          void serialize(matchId, () => stepInternal(matchId)).catch((err: unknown) => {
+            console.error(`Simulator tick failed for ${matchId}:`, err);
+          });
+        }, intervalMs);
+        timers.set(matchId, timer);
+      }
+
+      return true;
+    },
+
+    async stop(matchId: string): Promise<boolean> {
+      const match = await repo.findMatchById(matchId);
+      if (!match) {
+        return false;
+      }
+
+      const timer = timers.get(matchId);
+      if (timer) {
+        clearInterval(timer);
+        timers.delete(matchId);
+      }
+
+      const currentCycle = states.get(matchId)?.cycle ?? match.cycle;
+      await repo.updateMatchState(matchId, currentCycle, 'paused');
+      return true;
+    },
+
+    async step(matchId: string): Promise<BallRecord | null> {
+      return serialize(matchId, () => stepInternal(matchId));
+    },
+
+    stopAll(): void {
+      for (const timer of timers.values()) {
+        clearInterval(timer);
+      }
+      timers.clear();
+    },
+  };
+}

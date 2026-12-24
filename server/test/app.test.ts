@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
-import type { PublicUser } from '@krikbuzz/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { BallRecord, MatchStatus, PublicUser } from '@krikbuzz/shared';
 import { createApp } from '../src/app.js';
 import { seedAdmin } from '../src/db/seedAdmin.js';
+import { DEMO_MATCH_ID, DEMO_MATCH_PLAYERS, DEMO_MATCH_TEAMS } from '../src/domain/demoMatch.js';
+import type { MatchRepository, StoredMatch } from '../src/repositories/matchRepository.js';
 import {
   DuplicateEmailError,
   type CreateUserInput,
@@ -11,6 +13,10 @@ import {
   type UpsertAdminInput,
   type UserRepository,
 } from '../src/repositories/userRepository.js';
+import {
+  createSimulatorManager,
+  type SimulatorManager,
+} from '../src/services/simulatorManager.js';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-at-least-32-chars-long';
 const TEST_BCRYPT_ROUNDS = 4;
@@ -55,23 +61,107 @@ function createInMemoryUserRepository(): UserRepository {
   };
 }
 
-describe('Phase 1 HTTP API', () => {
-  let repo: UserRepository;
+function createInMemoryMatchRepository(): MatchRepository {
+  const matches = new Map<string, StoredMatch>();
+  const balls: BallRecord[] = [];
+
+  return {
+    async ensureDemoMatch(): Promise<StoredMatch> {
+      let existing = matches.get(DEMO_MATCH_ID);
+      if (!existing) {
+        existing = {
+          id: DEMO_MATCH_ID,
+          teams: DEMO_MATCH_TEAMS,
+          players: DEMO_MATCH_PLAYERS,
+          status: 'live',
+          cycle: 1,
+        };
+        matches.set(DEMO_MATCH_ID, existing);
+      }
+      return existing;
+    },
+
+    async listMatches(): Promise<StoredMatch[]> {
+      return [...matches.values()];
+    },
+
+    async findMatchById(id: string): Promise<StoredMatch | null> {
+      return matches.get(id) ?? null;
+    },
+
+    async getLastSeq(matchId: string): Promise<number> {
+      return balls
+        .filter((b) => b.matchId === matchId)
+        .reduce((max, b) => (b.seq > max ? b.seq : max), 0);
+    },
+
+    async getBallsSince(matchId: string, since: number): Promise<BallRecord[]> {
+      return balls
+        .filter((b) => b.matchId === matchId && b.seq > since)
+        .sort((a, b) => a.seq - b.seq);
+    },
+
+    async getBallsForCycle(matchId: string, cycle: number): Promise<BallRecord[]> {
+      return balls
+        .filter((b) => b.matchId === matchId && b.cycle === cycle)
+        .sort((a, b) => a.seq - b.seq);
+    },
+
+    async insertBall(ball: BallRecord): Promise<BallRecord> {
+      balls.push(ball);
+      return ball;
+    },
+
+    async updateMatchState(matchId: string, cycle: number, status: MatchStatus): Promise<void> {
+      const m = matches.get(matchId);
+      if (m) {
+        matches.set(matchId, { ...m, cycle, status });
+      }
+    },
+
+    async pruneOldCycles(matchId: string, currentCycle: number, keepCycles = 3): Promise<number> {
+      const minCycle = currentCycle - keepCycles + 1;
+      const before = balls.length;
+      const remaining = balls.filter((b) => !(b.matchId === matchId && b.cycle < minCycle));
+      balls.length = 0;
+      balls.push(...remaining);
+      return before - remaining.length;
+    },
+  };
+}
+
+describe('HTTP API (Phase 1 & Phase 2)', () => {
+  let userRepo: UserRepository;
+  let matchRepo: MatchRepository;
+  let simulator: SimulatorManager;
   let app: ReturnType<typeof createApp>;
 
   beforeEach(async () => {
-    repo = createInMemoryUserRepository();
+    userRepo = createInMemoryUserRepository();
+    matchRepo = createInMemoryMatchRepository();
+    await matchRepo.ensureDemoMatch();
+    simulator = createSimulatorManager({
+      matchRepository: matchRepo,
+      intervalMs: 60_000,
+      seed: 42,
+    });
     await seedAdmin(
-      repo,
+      userRepo,
       { email: 'admin@example.com', password: 'AdminPassword123!', name: 'Match Admin' },
       TEST_BCRYPT_ROUNDS,
     );
     app = createApp({
-      userRepository: repo,
+      userRepository: userRepo,
+      matchRepository: matchRepo,
+      simulatorManager: simulator,
       jwtSecret: TEST_JWT_SECRET,
       jwtExpiresIn: '1h',
       bcryptRounds: TEST_BCRYPT_ROUNDS,
     });
+  });
+
+  afterEach(() => {
+    simulator.stopAll();
   });
 
   it('GET /api/health returns ok', async () => {
@@ -193,25 +283,91 @@ describe('Phase 1 HTTP API', () => {
     expect(res.status).toBe(403);
   });
 
-  it('POST /api/matches/demo/simulate allows seeded admin through role guard', async () => {
+  it('POST /api/matches/demo/simulate lets admin step, start, and stop the simulator', async () => {
     const login = await request(app).post('/api/auth/login').send({
       email: 'admin@example.com',
       password: 'AdminPassword123!',
     });
     expect(login.status).toBe(200);
-    expect(login.body.user.role).toBe('admin');
+
+    const authHeader = `Bearer ${login.body.token}`;
 
     const badAction = await request(app)
       .post('/api/matches/demo/simulate')
-      .set('Authorization', `Bearer ${login.body.token}`)
+      .set('Authorization', authHeader)
       .send({ action: 'explode' });
     expect(badAction.status).toBe(400);
 
-    const validAction = await request(app)
-      .post('/api/matches/demo/simulate')
-      .set('Authorization', `Bearer ${login.body.token}`)
+    const missingMatch = await request(app)
+      .post('/api/matches/nonexistent/simulate')
+      .set('Authorization', authHeader)
       .send({ action: 'step' });
-    expect(validAction.status).toBe(501);
+    expect(missingMatch.status).toBe(404);
+
+    const step1 = await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'step' });
+    expect(step1.status).toBe(200);
+    expect(step1.body.ball.seq).toBe(1);
+
+    const step2 = await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'step' });
+    expect(step2.status).toBe(200);
+    expect(step2.body.ball.seq).toBe(2);
+
+    const startRes = await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'start' });
+    expect(startRes.status).toBe(200);
+    expect(startRes.body.running).toBe(true);
+
+    const stopRes = await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'stop' });
+    expect(stopRes.status).toBe(200);
+    expect(stopRes.body.running).toBe(false);
+  });
+
+  it('GET /api/matches and GET /api/matches/:id/balls?since=<seq> return public match and ball feed data', async () => {
+    const login = await request(app).post('/api/auth/login').send({
+      email: 'admin@example.com',
+      password: 'AdminPassword123!',
+    });
+    const authHeader = `Bearer ${login.body.token}`;
+
+    await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'step' });
+    await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', authHeader)
+      .send({ action: 'step' });
+
+    const matchesRes = await request(app).get('/api/matches');
+    expect(matchesRes.status).toBe(200);
+    expect(matchesRes.body.matches).toHaveLength(1);
+    expect(matchesRes.body.matches[0].id).toBe('demo');
+    expect(matchesRes.body.matches[0].lastSeq).toBe(2);
+
+    const allBalls = await request(app).get('/api/matches/demo/balls?since=0');
+    expect(allBalls.status).toBe(200);
+    expect(allBalls.body.balls.map((b: BallRecord) => b.seq)).toEqual([1, 2]);
+
+    const afterOne = await request(app).get('/api/matches/demo/balls?since=1');
+    expect(afterOne.status).toBe(200);
+    expect(afterOne.body.balls.map((b: BallRecord) => b.seq)).toEqual([2]);
+
+    const badSince = await request(app).get('/api/matches/demo/balls?since=-5');
+    expect(badSince.status).toBe(400);
+
+    const missing = await request(app).get('/api/matches/unknown/balls');
+    expect(missing.status).toBe(404);
   });
 
   it('returns 404 for unknown /api routes and 400 for malformed JSON', async () => {

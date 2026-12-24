@@ -6,7 +6,10 @@ import { loadConfig } from './config.js';
 import { runMigrations } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { seedAdmin } from './db/seedAdmin.js';
+import { DEFAULT_SIMULATOR_INTERVAL_MS, DEMO_MATCH_ID } from './domain/demoMatch.js';
+import { createMatchRepository } from './repositories/matchRepository.js';
 import { createUserRepository } from './repositories/userRepository.js';
+import { createSimulatorManager } from './services/simulatorManager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,9 +37,20 @@ async function main(): Promise<void> {
     console.log('Admin seed skipped (ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME not set).');
   }
 
+  const matchRepository = createMatchRepository(pool);
+  const demoMatch = await matchRepository.ensureDemoMatch();
+  const simulatorManager = createSimulatorManager({
+    matchRepository,
+    intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
+  });
+  await simulatorManager.start(demoMatch.id);
+  console.log(`Simulator running for match "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`);
+
   const webDistDir = path.resolve(__dirname, '../../web/dist');
   const app = createApp({
     userRepository,
+    matchRepository,
+    simulatorManager,
     jwtSecret: config.jwtSecret,
     jwtExpiresIn: config.jwtExpiresIn,
     bcryptRounds: config.bcryptRounds,
@@ -48,6 +62,7 @@ async function main(): Promise<void> {
   });
 
   const shutdown = (): void => {
+    simulatorManager.stopAll();
     server.close(async () => {
       await pool.end();
       process.exit(0);

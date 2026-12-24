@@ -1,13 +1,18 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express } from 'express';
+import type { MatchRepository } from './repositories/matchRepository.js';
 import type { UserRepository } from './repositories/userRepository.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
+import { createMatchesRouter } from './routes/matches.js';
 import { createSimulateRouter } from './routes/simulate.js';
+import type { SimulatorManager } from './services/simulatorManager.js';
 
 export interface AppDependencies {
   userRepository: UserRepository;
+  matchRepository: MatchRepository;
+  simulatorManager: SimulatorManager;
   jwtSecret: string;
   jwtExpiresIn: string;
   bcryptRounds: number;
@@ -29,7 +34,8 @@ export function createApp(deps: AppDependencies): Express {
       bcryptRounds: deps.bcryptRounds,
     }),
   );
-  app.use('/api', createSimulateRouter(deps.jwtSecret));
+  app.use('/api', createMatchesRouter(deps.matchRepository));
+  app.use('/api', createSimulateRouter(deps.jwtSecret, deps.simulatorManager));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });

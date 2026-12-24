@@ -2,11 +2,11 @@
 
 ## Phase 1: skeleton, auth, deploy (Tue 22)
 - [x] Workspaces, migrations, health, signup, login, role middleware, admin seed
-- [ ] Deploy
+- [x] Deploy
 Check: live /api/health works; a fan gets 403 on /simulate.
 
 ## Phase 2: simulator and live feed (Wed 23)
-- [ ] Seeded simulator, ball storage, scoring functions, /matches, /balls, /simulate
+- [x] Seeded simulator, ball storage, scoring functions, /matches, /balls, /simulate
 Check: unit tests for wides, no-balls, wickets, over end, innings end, loop.
 
 ## Phase 3: realtime (Wed 23)

@@ -1,12 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { SimulateResponse } from '@krikbuzz/shared';
 import { createRequireAuth, requireRole } from '../auth/middleware.js';
+import type { SimulatorManager } from '../services/simulatorManager.js';
+import { asyncHandler } from './utils.js';
 
 const simulateBodySchema = z.object({
   action: z.enum(['start', 'stop', 'step']),
 });
 
-export function createSimulateRouter(jwtSecret: string): Router {
+export function createSimulateRouter(
+  jwtSecret: string,
+  simulatorManager: SimulatorManager,
+): Router {
   const router = Router();
   const requireAuth = createRequireAuth(jwtSecret);
 
@@ -14,7 +20,7 @@ export function createSimulateRouter(jwtSecret: string): Router {
     '/matches/:id/simulate',
     requireAuth,
     requireRole('admin'),
-    (req, res) => {
+    asyncHandler(async (req, res) => {
       const parsed = simulateBodySchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -24,12 +30,52 @@ export function createSimulateRouter(jwtSecret: string): Router {
         return;
       }
 
-      res.status(501).json({
-        error: 'Simulator is not implemented yet (scheduled for Phase 2)',
-        matchId: req.params.id,
-        action: parsed.data.action,
-      });
-    },
+      const matchId = req.params.id ?? '';
+      const { action } = parsed.data;
+
+      if (action === 'start') {
+        const ok = await simulatorManager.start(matchId);
+        if (!ok) {
+          res.status(404).json({ error: 'Match not found' });
+          return;
+        }
+        const body: SimulateResponse = {
+          matchId,
+          action,
+          running: simulatorManager.isRunning(matchId),
+        };
+        res.status(200).json(body);
+        return;
+      }
+
+      if (action === 'stop') {
+        const ok = await simulatorManager.stop(matchId);
+        if (!ok) {
+          res.status(404).json({ error: 'Match not found' });
+          return;
+        }
+        const body: SimulateResponse = {
+          matchId,
+          action,
+          running: simulatorManager.isRunning(matchId),
+        };
+        res.status(200).json(body);
+        return;
+      }
+
+      const ball = await simulatorManager.step(matchId);
+      if (!ball) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
+      const body: SimulateResponse = {
+        matchId,
+        action,
+        running: simulatorManager.isRunning(matchId),
+        ball,
+      };
+      res.status(200).json(body);
+    }),
   );
 
   return router;
