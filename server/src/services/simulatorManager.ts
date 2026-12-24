@@ -31,6 +31,15 @@ export interface SimulatorManager {
   stopAll(): void;
 }
 
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '23505'
+  );
+}
+
 export function createSimulatorManager(options: SimulatorManagerOptions): SimulatorManager {
   const intervalMs = options.intervalMs ?? DEFAULT_SIMULATOR_INTERVAL_MS;
   const seed = options.seed ?? DEFAULT_SIMULATOR_SEED;
@@ -71,14 +80,25 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
     return state;
   }
 
-  async function stepInternal(matchId: string): Promise<BallRecord | null> {
+  async function stepInternal(matchId: string, retryOnConflict = true): Promise<BallRecord | null> {
     const state = await ensureState(matchId);
     if (!state) {
       return null;
     }
 
     const result = advanceSimulation(state);
-    const saved = await repo.insertBall(result.ball);
+    let saved: BallRecord;
+    try {
+      saved = await repo.insertBall(result.ball);
+    } catch (err) {
+      if (retryOnConflict && isUniqueViolation(err)) {
+        // Another instance (e.g., during a rolling deploy) already inserted this seq.
+        // Drop the stale in-memory state, reload from Postgres, and retry once.
+        states.delete(matchId);
+        return stepInternal(matchId, false);
+      }
+      throw err;
+    }
     states.set(matchId, result.nextState);
 
     if (result.startedNewCycle) {
