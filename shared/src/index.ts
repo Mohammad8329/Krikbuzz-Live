@@ -95,3 +95,25 @@ export interface SimulateResponse {
   running: boolean;
   ball?: BallRecord;
 }
+
+export interface WsBallMessage {
+  type: 'ball';
+  matchId: string;
+  seq: number;
+  ball: BallRecord;
+  producedAt?: number;
+}
+
+export type WsServerMessage = WsBallMessage;
+
+export {
+  BALLS_PER_OVER,
+  MAX_OVERS_T20,
+  MAX_WICKETS,
+  calculateRunRate,
+  computeInningsScore,
+  computeScoreboard,
+  formatOvers,
+  isInningsComplete,
+  isLegalDelivery,
+} from './scoring.js';

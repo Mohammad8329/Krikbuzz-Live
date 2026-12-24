@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { DEFAULT_SIMULATOR_INTERVAL_MS, DEMO_MATCH_ID } from './domain/demoMatch
 import { createMatchRepository } from './repositories/matchRepository.js';
 import { createUserRepository } from './repositories/userRepository.js';
 import { createSimulatorManager } from './services/simulatorManager.js';
+import { createWsHub } from './ws/hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,12 +41,15 @@ async function main(): Promise<void> {
 
   const matchRepository = createMatchRepository(pool);
   const demoMatch = await matchRepository.ensureDemoMatch();
+
+  let hub: ReturnType<typeof createWsHub> | undefined;
   const simulatorManager = createSimulatorManager({
     matchRepository,
     intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
+    onBall: (ball) => {
+      hub?.broadcastBall(ball);
+    },
   });
-  await simulatorManager.start(demoMatch.id);
-  console.log(`Simulator running for match "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`);
 
   const webDistDir = path.resolve(__dirname, '../../web/dist');
   const app = createApp({
@@ -57,15 +62,23 @@ async function main(): Promise<void> {
     webDistDir,
   });
 
-  const server = app.listen(config.port, () => {
+  const server = createServer(app);
+  hub = createWsHub({ server, matchRepository });
+
+  await simulatorManager.start(demoMatch.id);
+  console.log(`Simulator running for match "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`);
+
+  server.listen(config.port, () => {
     console.log(`Krikbuzz Live server listening on port ${config.port}`);
   });
 
   const shutdown = (): void => {
     simulatorManager.stopAll();
-    server.close(async () => {
-      await pool.end();
-      process.exit(0);
+    void hub?.close().finally(() => {
+      server.close(async () => {
+        await pool.end();
+        process.exit(0);
+      });
     });
   };
 
