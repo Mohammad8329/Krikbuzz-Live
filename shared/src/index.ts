@@ -96,6 +96,47 @@ export interface SimulateResponse {
   ball?: BallRecord;
 }
 
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
+export interface PredictionRecord {
+  userId: string;
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  points: number | null;
+}
+
+export interface PredictionResponse {
+  prediction: PredictionRecord;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  points: number;
+  predictions: number;
+}
+
+export interface LeaderboardResponse {
+  leaderboard: LeaderboardEntry[];
+}
+
+export interface ChatMessage {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatResponse {
+  message: ChatMessage;
+}
+
 export interface WsBallMessage {
   type: 'ball';
   matchId: string;
@@ -104,7 +145,19 @@ export interface WsBallMessage {
   producedAt?: number;
 }
 
-export type WsServerMessage = WsBallMessage;
+export interface WsChatMessage {
+  type: 'chat';
+  matchId: string;
+  message: ChatMessage;
+}
+
+export interface WsLeaderboardMessage {
+  type: 'leaderboard';
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+}
+
+export type WsServerMessage = WsBallMessage | WsChatMessage | WsLeaderboardMessage;
 
 export {
   BALLS_PER_OVER,
@@ -117,3 +170,14 @@ export {
   isInningsComplete,
   isLegalDelivery,
 } from './scoring.js';
+
+export {
+  ADJACENT_PREDICTION_POINTS,
+  EXACT_PREDICTION_POINTS,
+  MISS_PREDICTION_POINTS,
+  PREDICTION_BUCKETS,
+  getNextOpenOver,
+  hasOverStarted,
+  runsToBucket,
+  scorePrediction,
+} from './predictions.js';

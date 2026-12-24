@@ -1,22 +1,32 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express } from 'express';
+import type { ChatMessage } from '@krikbuzz/shared';
+import type { ChatRepository } from './repositories/chatRepository.js';
 import type { MatchRepository } from './repositories/matchRepository.js';
+import type { PredictionRepository } from './repositories/predictionRepository.js';
 import type { UserRepository } from './repositories/userRepository.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createChatRouter } from './routes/chat.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createPredictionsRouter } from './routes/predictions.js';
 import { createSimulateRouter } from './routes/simulate.js';
+import type { RateLimiter } from './services/rateLimiter.js';
 import type { SimulatorManager } from './services/simulatorManager.js';
 
 export interface AppDependencies {
   userRepository: UserRepository;
   matchRepository: MatchRepository;
+  predictionRepository: PredictionRepository;
+  chatRepository: ChatRepository;
+  chatRateLimiter: RateLimiter;
   simulatorManager: SimulatorManager;
   jwtSecret: string;
   jwtExpiresIn: string;
   bcryptRounds: number;
   webDistDir?: string;
+  onChat?: (message: ChatMessage) => void;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -35,6 +45,24 @@ export function createApp(deps: AppDependencies): Express {
     }),
   );
   app.use('/api', createMatchesRouter(deps.matchRepository));
+  app.use(
+    '/api',
+    createPredictionsRouter({
+      jwtSecret: deps.jwtSecret,
+      matchRepository: deps.matchRepository,
+      predictionRepository: deps.predictionRepository,
+    }),
+  );
+  app.use(
+    '/api',
+    createChatRouter({
+      jwtSecret: deps.jwtSecret,
+      matchRepository: deps.matchRepository,
+      chatRepository: deps.chatRepository,
+      rateLimiter: deps.chatRateLimiter,
+      onChat: deps.onChat,
+    }),
+  );
   app.use('/api', createSimulateRouter(deps.jwtSecret, deps.simulatorManager));
 
   app.use('/api', (_req, res) => {

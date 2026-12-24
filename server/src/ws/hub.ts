@@ -1,8 +1,18 @@
 import type { IncomingMessage } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { BallRecord, WsBallMessage } from '@krikbuzz/shared';
+import type {
+  BallRecord,
+  ChatMessage,
+  LeaderboardEntry,
+  WsBallMessage,
+  WsChatMessage,
+  WsLeaderboardMessage,
+  WsServerMessage,
+} from '@krikbuzz/shared';
+import type { ChatRepository } from '../repositories/chatRepository.js';
 import type { MatchRepository } from '../repositories/matchRepository.js';
+import type { PredictionRepository } from '../repositories/predictionRepository.js';
 
 interface ClientState {
   socket: WebSocket;
@@ -17,11 +27,15 @@ interface ClientState {
 export interface WsHubOptions {
   server: HttpServer;
   matchRepository: MatchRepository;
+  chatRepository?: ChatRepository;
+  predictionRepository?: PredictionRepository;
   heartbeatMs?: number;
 }
 
 export interface WsHub {
   broadcastBall(ball: BallRecord, producedAt?: number): void;
+  broadcastChat(message: ChatMessage): void;
+  broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void;
   getClientCount(matchId?: string): number;
   close(): Promise<void>;
 }
@@ -50,7 +64,7 @@ function toBallMessage(ball: BallRecord, producedAt?: number): WsBallMessage {
   };
 }
 
-function sendJson(client: ClientState, message: WsBallMessage): void {
+function sendBall(client: ClientState, message: WsBallMessage): void {
   if (client.closed || client.socket.readyState !== WebSocket.OPEN) {
     return;
   }
@@ -61,8 +75,15 @@ function sendJson(client: ClientState, message: WsBallMessage): void {
   client.socket.send(JSON.stringify(message));
 }
 
+function sendRaw(client: ClientState, message: WsServerMessage): void {
+  if (client.closed || client.socket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  client.socket.send(JSON.stringify(message));
+}
+
 export function createWsHub(options: WsHubOptions): WsHub {
-  const { server, matchRepository } = options;
+  const { server, matchRepository, chatRepository, predictionRepository } = options;
   const heartbeatMs = options.heartbeatMs ?? 30_000;
 
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -87,6 +108,16 @@ export function createWsHub(options: WsHubOptions): WsHub {
     group.delete(client);
     if (group.size === 0) {
       clientsByMatch.delete(client.matchId);
+    }
+  }
+
+  function broadcastEvent(matchId: string, message: WsChatMessage | WsLeaderboardMessage): void {
+    const group = clientsByMatch.get(matchId);
+    if (!group || group.size === 0) {
+      return;
+    }
+    for (const client of group) {
+      sendRaw(client, message);
     }
   }
 
@@ -160,16 +191,28 @@ export function createWsHub(options: WsHubOptions): WsHub {
           return;
         }
         for (const ball of replayBalls) {
-          sendJson(client, toBallMessage(ball));
+          sendBall(client, toBallMessage(ball));
         }
 
         // Step 3: Flush buffered live balls, skipping any seq already sent.
         const buffered = client.buffer.sort((a, b) => a.seq - b.seq);
         client.buffer = [];
         for (const message of buffered) {
-          sendJson(client, message);
+          sendBall(client, message);
         }
         client.buffering = false;
+
+        // Optional initial snapshots for chat and leaderboard (do not affect ball seq replay).
+        if (chatRepository && !client.closed) {
+          const recentChat = await chatRepository.listRecent(matchId, 30);
+          for (const chatMsg of recentChat) {
+            sendRaw(client, { type: 'chat', matchId, message: chatMsg });
+          }
+        }
+        if (predictionRepository && !client.closed) {
+          const leaderboard = await predictionRepository.getLeaderboard(matchId);
+          sendRaw(client, { type: 'leaderboard', matchId, leaderboard });
+        }
       } catch (err) {
         console.error(`WebSocket replay failed for match "${matchId}":`, err);
         removeClient(client);
@@ -195,9 +238,17 @@ export function createWsHub(options: WsHubOptions): WsHub {
         if (client.buffering) {
           client.buffer.push(message);
         } else {
-          sendJson(client, message);
+          sendBall(client, message);
         }
       }
+    },
+
+    broadcastChat(message: ChatMessage): void {
+      broadcastEvent(message.matchId, { type: 'chat', matchId: message.matchId, message });
+    },
+
+    broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void {
+      broadcastEvent(matchId, { type: 'leaderboard', matchId, leaderboard });
     },
 
     getClientCount(matchId?: string): number {

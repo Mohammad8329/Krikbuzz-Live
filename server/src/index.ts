@@ -8,8 +8,12 @@ import { runMigrations } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { seedAdmin } from './db/seedAdmin.js';
 import { DEFAULT_SIMULATOR_INTERVAL_MS, DEMO_MATCH_ID } from './domain/demoMatch.js';
+import { createChatRepository } from './repositories/chatRepository.js';
 import { createMatchRepository } from './repositories/matchRepository.js';
+import { createPredictionRepository } from './repositories/predictionRepository.js';
 import { createUserRepository } from './repositories/userRepository.js';
+import { scoreCompletedOverIfNeeded } from './services/predictionScorer.js';
+import { createInMemoryRateLimiter } from './services/rateLimiter.js';
 import { createSimulatorManager } from './services/simulatorManager.js';
 import { createWsHub } from './ws/hub.js';
 
@@ -40,14 +44,30 @@ async function main(): Promise<void> {
   }
 
   const matchRepository = createMatchRepository(pool);
+  const predictionRepository = createPredictionRepository(pool);
+  const chatRepository = createChatRepository(pool);
+  const chatRateLimiter = createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 });
   const demoMatch = await matchRepository.ensureDemoMatch();
 
   let hub: ReturnType<typeof createWsHub> | undefined;
   const simulatorManager = createSimulatorManager({
     matchRepository,
     intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
-    onBall: (ball) => {
+    onBall: async (ball, meta) => {
       hub?.broadcastBall(ball);
+      try {
+        await scoreCompletedOverIfNeeded(
+          ball,
+          meta,
+          matchRepository,
+          predictionRepository,
+          (matchId, leaderboard) => {
+            hub?.broadcastLeaderboard(matchId, leaderboard);
+          },
+        );
+      } catch (err) {
+        console.error('Prediction scoring failed:', err);
+      }
     },
   });
 
@@ -55,15 +75,26 @@ async function main(): Promise<void> {
   const app = createApp({
     userRepository,
     matchRepository,
+    predictionRepository,
+    chatRepository,
+    chatRateLimiter,
     simulatorManager,
     jwtSecret: config.jwtSecret,
     jwtExpiresIn: config.jwtExpiresIn,
     bcryptRounds: config.bcryptRounds,
     webDistDir,
+    onChat: (message) => {
+      hub?.broadcastChat(message);
+    },
   });
 
   const server = createServer(app);
-  hub = createWsHub({ server, matchRepository });
+  hub = createWsHub({
+    server,
+    matchRepository,
+    chatRepository,
+    predictionRepository,
+  });
 
   await simulatorManager.start(demoMatch.id);
   console.log(`Simulator running for match "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`);

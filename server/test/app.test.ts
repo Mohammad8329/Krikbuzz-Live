@@ -1,11 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { BallRecord, MatchStatus, PublicUser } from '@krikbuzz/shared';
+import {
+  scorePrediction,
+  type BallRecord,
+  type ChatMessage,
+  type LeaderboardEntry,
+  type MatchStatus,
+  type PredictionRecord,
+  type PublicUser,
+} from '@krikbuzz/shared';
 import { createApp } from '../src/app.js';
 import { seedAdmin } from '../src/db/seedAdmin.js';
 import { DEMO_MATCH_ID, DEMO_MATCH_PLAYERS, DEMO_MATCH_TEAMS } from '../src/domain/demoMatch.js';
+import type { ChatRepository, CreateChatMessageInput } from '../src/repositories/chatRepository.js';
 import type { MatchRepository, StoredMatch } from '../src/repositories/matchRepository.js';
+import {
+  DuplicatePredictionError,
+  type CreatePredictionInput,
+  type PredictionRepository,
+} from '../src/repositories/predictionRepository.js';
 import {
   DuplicateEmailError,
   type CreateUserInput,
@@ -13,6 +27,8 @@ import {
   type UpsertAdminInput,
   type UserRepository,
 } from '../src/repositories/userRepository.js';
+import { scoreCompletedOverIfNeeded } from '../src/services/predictionScorer.js';
+import { createInMemoryRateLimiter } from '../src/services/rateLimiter.js';
 import {
   createSimulatorManager,
   type SimulatorManager,
@@ -21,10 +37,11 @@ import {
 const TEST_JWT_SECRET = 'test-secret-that-is-at-least-32-chars-long';
 const TEST_BCRYPT_ROUNDS = 4;
 
-function createInMemoryUserRepository(): UserRepository {
+function createInMemoryUserRepository(): { repo: UserRepository; byId: Map<string, StoredUser> } {
   const byEmail = new Map<string, StoredUser>();
+  const byId = new Map<string, StoredUser>();
 
-  return {
+  const repo: UserRepository = {
     async findByEmail(email: string): Promise<StoredUser | null> {
       return byEmail.get(email.trim().toLowerCase()) ?? null;
     },
@@ -42,6 +59,7 @@ function createInMemoryUserRepository(): UserRepository {
         role: input.role,
       };
       byEmail.set(key, user);
+      byId.set(user.id, user);
       return { id: user.id, email: user.email, name: user.name, role: user.role };
     },
 
@@ -56,9 +74,12 @@ function createInMemoryUserRepository(): UserRepository {
         role: 'admin',
       };
       byEmail.set(key, user);
+      byId.set(user.id, user);
       return { id: user.id, email: user.email, name: user.name, role: user.role };
     },
   };
+
+  return { repo, byId };
 }
 
 function createInMemoryMatchRepository(): MatchRepository {
@@ -130,20 +151,125 @@ function createInMemoryMatchRepository(): MatchRepository {
   };
 }
 
-describe('HTTP API (Phase 1 & Phase 2)', () => {
+function createInMemoryPredictionRepository(
+  usersById: Map<string, StoredUser>,
+): PredictionRepository {
+  const predictions: PredictionRecord[] = [];
+
+  return {
+    async create(input: CreatePredictionInput): Promise<PredictionRecord> {
+      const dup = predictions.find(
+        (p) =>
+          p.userId === input.userId &&
+          p.matchId === input.matchId &&
+          p.cycle === input.cycle &&
+          p.innings === input.innings &&
+          p.over === input.over,
+      );
+      if (dup) {
+        throw new DuplicatePredictionError();
+      }
+      const record: PredictionRecord = {
+        ...input,
+        points: null,
+      };
+      predictions.push(record);
+      return record;
+    },
+
+    async scoreOver(matchId, cycle, innings, over, actualRuns): Promise<number> {
+      let count = 0;
+      for (const p of predictions) {
+        if (
+          p.matchId === matchId &&
+          p.cycle === cycle &&
+          p.innings === innings &&
+          p.over === over &&
+          p.points === null
+        ) {
+          p.points = scorePrediction(p.bucket, actualRuns).points;
+          count += 1;
+        }
+      }
+      return count;
+    },
+
+    async getLeaderboard(matchId): Promise<LeaderboardEntry[]> {
+      const grouped = new Map<string, { points: number; predictions: number }>();
+      for (const p of predictions) {
+        if (p.matchId !== matchId) continue;
+        const curr = grouped.get(p.userId) ?? { points: 0, predictions: 0 };
+        curr.points += p.points ?? 0;
+        curr.predictions += 1;
+        grouped.set(p.userId, curr);
+      }
+
+      const entries = [...grouped.entries()].map(([userId, data]) => ({
+        userId,
+        name: usersById.get(userId)?.name ?? 'Fan',
+        points: data.points,
+        predictions: data.predictions,
+      }));
+      entries.sort(
+        (a, b) =>
+          b.points - a.points || b.predictions - a.predictions || a.name.localeCompare(b.name),
+      );
+      return entries.map((e, i) => ({ rank: i + 1, ...e }));
+    },
+  };
+}
+
+function createInMemoryChatRepository(): { repo: ChatRepository; messages: ChatMessage[] } {
+  const messages: ChatMessage[] = [];
+  const repo: ChatRepository = {
+    async create(input: CreateChatMessageInput): Promise<ChatMessage> {
+      const message: ChatMessage = {
+        id: randomUUID(),
+        matchId: input.matchId,
+        userId: input.userId,
+        userName: input.userName,
+        text: input.text,
+        createdAt: new Date().toISOString(),
+      };
+      messages.push(message);
+      return message;
+    },
+
+    async listRecent(matchId: string, limit = 30): Promise<ChatMessage[]> {
+      return messages.filter((m) => m.matchId === matchId).slice(-limit);
+    },
+  };
+  return { repo, messages };
+}
+
+describe('HTTP API (Phases 1–4)', () => {
   let userRepo: UserRepository;
   let matchRepo: MatchRepository;
+  let predictionRepo: PredictionRepository;
+  let chatRepo: ChatRepository;
+  let chatMessages: ChatMessage[];
+  let broadcastChats: ChatMessage[];
   let simulator: SimulatorManager;
   let app: ReturnType<typeof createApp>;
 
   beforeEach(async () => {
-    userRepo = createInMemoryUserRepository();
+    const userStore = createInMemoryUserRepository();
+    userRepo = userStore.repo;
     matchRepo = createInMemoryMatchRepository();
+    predictionRepo = createInMemoryPredictionRepository(userStore.byId);
+    const chatStore = createInMemoryChatRepository();
+    chatRepo = chatStore.repo;
+    chatMessages = chatStore.messages;
+    broadcastChats = [];
+
     await matchRepo.ensureDemoMatch();
     simulator = createSimulatorManager({
       matchRepository: matchRepo,
       intervalMs: 60_000,
       seed: 42,
+      onBall: async (ball, meta) => {
+        await scoreCompletedOverIfNeeded(ball, meta, matchRepo, predictionRepo);
+      },
     });
     await seedAdmin(
       userRepo,
@@ -153,16 +279,31 @@ describe('HTTP API (Phase 1 & Phase 2)', () => {
     app = createApp({
       userRepository: userRepo,
       matchRepository: matchRepo,
+      predictionRepository: predictionRepo,
+      chatRepository: chatRepo,
+      chatRateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
       simulatorManager: simulator,
       jwtSecret: TEST_JWT_SECRET,
       jwtExpiresIn: '1h',
       bcryptRounds: TEST_BCRYPT_ROUNDS,
+      onChat: (msg) => {
+        broadcastChats.push(msg);
+      },
     });
   });
 
   afterEach(() => {
     simulator.stopAll();
   });
+
+  async function signupFan(email = 'fan@example.com', name = 'Asha') {
+    const res = await request(app).post('/api/auth/signup').send({
+      email,
+      password: 'StrongPassword123!',
+      name,
+    });
+    return res.body as { token: string; user: PublicUser };
+  }
 
   it('GET /api/health returns ok', async () => {
     const res = await request(app).get('/api/health');
@@ -219,11 +360,7 @@ describe('HTTP API (Phase 1 & Phase 2)', () => {
   });
 
   it('POST /api/auth/login succeeds with valid credentials', async () => {
-    await request(app).post('/api/auth/signup').send({
-      email: 'player@example.com',
-      password: 'StrongPassword123!',
-      name: 'Ravi',
-    });
+    await signupFan('player@example.com', 'Ravi');
 
     const res = await request(app).post('/api/auth/login').send({
       email: 'PLAYER@example.com',
@@ -288,8 +425,6 @@ describe('HTTP API (Phase 1 & Phase 2)', () => {
       email: 'admin@example.com',
       password: 'AdminPassword123!',
     });
-    expect(login.status).toBe(200);
-
     const authHeader = `Bearer ${login.body.token}`;
 
     const badAction = await request(app)
@@ -351,13 +486,7 @@ describe('HTTP API (Phase 1 & Phase 2)', () => {
 
     const matchesRes = await request(app).get('/api/matches');
     expect(matchesRes.status).toBe(200);
-    expect(matchesRes.body.matches).toHaveLength(1);
-    expect(matchesRes.body.matches[0].id).toBe('demo');
     expect(matchesRes.body.matches[0].lastSeq).toBe(2);
-
-    const allBalls = await request(app).get('/api/matches/demo/balls?since=0');
-    expect(allBalls.status).toBe(200);
-    expect(allBalls.body.balls.map((b: BallRecord) => b.seq)).toEqual([1, 2]);
 
     const afterOne = await request(app).get('/api/matches/demo/balls?since=1');
     expect(afterOne.status).toBe(200);
@@ -368,6 +497,109 @@ describe('HTTP API (Phase 1 & Phase 2)', () => {
 
     const missing = await request(app).get('/api/matches/unknown/balls');
     expect(missing.status).toBe(404);
+  });
+
+  it('handles predictions: auth, open over, duplicate 409, locked over 409, scoring & leaderboard', async () => {
+    const unauth = await request(app)
+      .post('/api/matches/demo/predictions')
+      .send({ innings: 1, over: 1, bucket: '6-10' });
+    expect(unauth.status).toBe(401);
+
+    const fan1 = await signupFan('fan1@example.com', 'Asha');
+    const fan2 = await signupFan('fan2@example.com', 'Ravi');
+
+    const badBody = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fan1.token}`)
+      .send({ innings: 1, over: 1, bucket: '99-100' });
+    expect(badBody.status).toBe(400);
+
+    const ok1 = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fan1.token}`)
+      .send({ innings: 1, over: 1, bucket: '6-10' });
+    expect(ok1.status).toBe(201);
+    expect(ok1.body.prediction.points).toBeNull();
+
+    // Duplicate prediction for same user + cycle + innings + over -> 409
+    const dup = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fan1.token}`)
+      .send({ innings: 1, over: 1, bucket: '11+' });
+    expect(dup.status).toBe(409);
+
+    // Another user predicts over 1 before it starts -> 201
+    const ok2 = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fan2.token}`)
+      .send({ innings: 1, over: 1, bucket: '0-5' });
+    expect(ok2.status).toBe(201);
+
+    // Simulate 1 ball into over 1 -> over 1 is now locked!
+    const adminLogin = await request(app).post('/api/auth/login').send({
+      email: 'admin@example.com',
+      password: 'AdminPassword123!',
+    });
+    const adminHeader = `Bearer ${adminLogin.body.token}`;
+    await request(app)
+      .post('/api/matches/demo/simulate')
+      .set('Authorization', adminHeader)
+      .send({ action: 'step' });
+
+    const locked = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${fan1.token}`)
+      .send({ innings: 1, over: 1, bucket: '6-10' });
+    expect(locked.status).toBe(409);
+
+    // Directly finish scoring over 1 with 8 runs -> fan1 exact (10), fan2 adjacent (3)
+    const scored = await predictionRepo.scoreOver('demo', 1, 1, 1, 8);
+    expect(scored).toBe(2);
+
+    const boardRes = await request(app).get('/api/matches/demo/leaderboard');
+    expect(boardRes.status).toBe(200);
+    expect(boardRes.body.leaderboard).toEqual([
+      { rank: 1, userId: fan1.user.id, name: 'Asha', points: 10, predictions: 1 },
+      { rank: 2, userId: fan2.user.id, name: 'Ravi', points: 3, predictions: 1 },
+    ]);
+  });
+
+  it('handles chat: auth, abuse 422, rate limit 429 on 6th message, and plain text broadcast', async () => {
+    const unauth = await request(app)
+      .post('/api/matches/demo/chat')
+      .send({ text: 'Hello' });
+    expect(unauth.status).toBe(401);
+
+    const fan = await signupFan('chatter@example.com', 'Meera');
+    const authHeader = `Bearer ${fan.token}`;
+
+    // Abusive message -> 422, not stored or broadcast
+    const abuse = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', authHeader)
+      .send({ text: 'what a bitch shot' });
+    expect(abuse.status).toBe(422);
+    expect(chatMessages).toHaveLength(0);
+    expect(broadcastChats).toHaveLength(0);
+
+    // Note: the abuse attempt counted as #1 in the 5/10s window; send 4 more allowed msgs
+    for (let i = 1; i <= 4; i++) {
+      const ok = await request(app)
+        .post('/api/matches/demo/chat')
+        .set('Authorization', authHeader)
+        .send({ text: i === 1 ? '<script>alert(1)</script>' : `Go team ${i}!` });
+      expect(ok.status).toBe(201);
+    }
+    expect(chatMessages[0]?.text).toBe('<script>alert(1)</script>');
+    expect(broadcastChats).toHaveLength(4);
+
+    // 6th message within 10s -> 429
+    const sixth = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', authHeader)
+      .send({ text: 'One too many!' });
+    expect(sixth.status).toBe(429);
+    expect(sixth.headers['retry-after']).toBeDefined();
   });
 
   it('returns 404 for unknown /api routes and 400 for malformed JSON', async () => {

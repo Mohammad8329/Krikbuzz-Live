@@ -11,11 +11,16 @@ import {
 } from '../domain/simulator.js';
 import type { MatchRepository } from '../repositories/matchRepository.js';
 
+export interface SimulatorBallMeta {
+  inningsEnded: boolean;
+  startedNewCycle: boolean;
+}
+
 export interface SimulatorManagerOptions {
   matchRepository: MatchRepository;
   intervalMs?: number;
   seed?: number;
-  onBall?: (ball: BallRecord) => void | Promise<void>;
+  onBall?: (ball: BallRecord, meta: SimulatorBallMeta) => void | Promise<void>;
 }
 
 export interface SimulatorManager {
@@ -83,7 +88,10 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
     }
 
     if (options.onBall) {
-      await options.onBall(saved);
+      await options.onBall(saved, {
+        inningsEnded: result.inningsEnded,
+        startedNewCycle: result.startedNewCycle,
+      });
     }
 
     return saved;
