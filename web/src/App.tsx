@@ -263,8 +263,24 @@ export function App() {
     void submitQuestion(question);
   }
 
+  const TAB_ORDER: readonly ActiveTab[] = ['feed', 'predict', 'ask', 'chat', 'board'];
+
+  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, current: ActiveTab) {
+    const idx = TAB_ORDER.indexOf(current);
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setActiveTab(TAB_ORDER[(idx + 1) % TAB_ORDER.length]!);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setActiveTab(TAB_ORDER[(idx - 1 + TAB_ORDER.length) % TAB_ORDER.length]!);
+    }
+  }
+
   return (
-    <main className="page">
+    <main className="page" id="main-content">
+      <a href="#match-sections" className="skip-link">
+        Skip to match sections
+      </a>
       <header className="topbar">
         <div>
           <h1>Krikbuzz Live</h1>
@@ -371,7 +387,7 @@ export function App() {
             </section>
           )}
 
-          <nav className="nav-tabs" role="tablist" aria-label="Match sections">
+          <nav id="match-sections" className="nav-tabs" role="tablist" aria-label="Match sections">
             {(
               [
                 ['feed', 'Feed'],
@@ -383,11 +399,15 @@ export function App() {
             ).map(([key, label]) => (
               <button
                 key={key}
+                id={`tab-${key}`}
                 type="button"
                 role="tab"
                 aria-selected={activeTab === key}
+                aria-controls={`panel-${key}`}
+                tabIndex={activeTab === key ? 0 : -1}
                 className={activeTab === key ? 'nav-tab active' : 'nav-tab'}
                 onClick={() => setActiveTab(key)}
+                onKeyDown={(e) => handleTabKeyDown(e, key)}
               >
                 {label}
               </button>
@@ -395,7 +415,12 @@ export function App() {
           </nav>
 
           {activeTab === 'feed' && (
-            <section className="card" aria-label="Ball by ball feed">
+            <section
+              id="panel-feed"
+              role="tabpanel"
+              aria-labelledby="tab-feed"
+              className="card"
+            >
               <div className="section-head">
                 <h2>Ball-by-ball</h2>
                 <span className="muted-small">
@@ -443,7 +468,12 @@ export function App() {
           )}
 
           {activeTab === 'predict' && (
-            <section className="card" aria-label="Over predictions">
+            <section
+              id="panel-predict"
+              role="tabpanel"
+              aria-labelledby="tab-predict"
+              className="card"
+            >
               <div className="section-head">
                 <h2>Predict next over</h2>
                 <span className="muted-small">Exact 10 pts · Adjacent 3 pts</span>
@@ -498,7 +528,12 @@ export function App() {
           )}
 
           {activeTab === 'ask' && (
-            <section className="card" aria-label="Ask the match">
+            <section
+              id="panel-ask"
+              role="tabpanel"
+              aria-labelledby="tab-ask"
+              className="card"
+            >
               <div className="section-head">
                 <h2>Ask the match</h2>
                 <span className="muted-small">Facts from live DB only</span>
@@ -568,7 +603,12 @@ export function App() {
           )}
 
           {activeTab === 'chat' && (
-            <section className="card" aria-label="Fan chat">
+            <section
+              id="panel-chat"
+              role="tabpanel"
+              aria-labelledby="tab-chat"
+              className="card"
+            >
               <div className="section-head">
                 <h2>Fan chat</h2>
                 <span className="muted-small">Max 5 msgs / 10 s</span>
@@ -634,7 +674,12 @@ export function App() {
           )}
 
           {activeTab === 'board' && (
-            <section className="card" aria-label="Leaderboard">
+            <section
+              id="panel-board"
+              role="tabpanel"
+              aria-labelledby="tab-board"
+              className="card"
+            >
               <div className="section-head">
                 <h2>Leaderboard</h2>
                 <span className="muted-small">Live standings</span>

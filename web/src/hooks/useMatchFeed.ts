@@ -40,6 +40,24 @@ export interface MatchFeedResult {
 }
 
 const MAX_CHAT_ITEMS = 100;
+const SNAPSHOT_STORAGE_KEY = 'krikbuzz_offline_snapshot';
+
+function readOfflineSnapshot(): MatchSummary | null {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as MatchSummary) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveOfflineSnapshot(match: MatchSummary): void {
+  try {
+    localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(match));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
 
 function buildWsUrl(matchId: string, since: number): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -47,8 +65,8 @@ function buildWsUrl(matchId: string, since: number): string {
 }
 
 export function useMatchFeed(matchId: string): MatchFeedResult {
-  const [match, setMatch] = useState<MatchSummary | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [match, setMatch] = useState<MatchSummary | null>(readOfflineSnapshot);
+  const [loading, setLoading] = useState(() => readOfflineSnapshot() === null);
   const [error, setError] = useState<string | null>(null);
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
@@ -88,6 +106,7 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
           return;
         }
         setMatch(found);
+        saveOfflineSnapshot(found);
         if (boardData) {
           setLeaderboard(boardData.leaderboard);
         }
@@ -234,8 +253,20 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
     if (stream.cycleBalls.length === 0) {
       return match.scoreboard;
     }
-    return computeScoreboard(stream.cycleBalls, match.teams, stream.currentCycle);
+    const computed = computeScoreboard(stream.cycleBalls, match.teams, stream.currentCycle);
+    return computed;
   }, [match, stream]);
+
+  useEffect(() => {
+    if (match && scoreboard) {
+      saveOfflineSnapshot({
+        ...match,
+        cycle: scoreboard.cycle,
+        lastSeq: stream.lastSeq || match.lastSeq,
+        scoreboard,
+      });
+    }
+  }, [match, scoreboard, stream.lastSeq]);
 
   return {
     match,

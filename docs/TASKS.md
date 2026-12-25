@@ -24,8 +24,8 @@ Check: locked over rejected; duplicate 409; 6th message 429; abuse 422.
 Check: "who is the top scorer?" matches the database; "who will win?" is refused; the feed keeps going with a wrong API key.
 
 ## Phase 6: scale and polish (Sat 26)
-- [ ] Redis pub/sub, run 2 instances locally, one simulator leader
-- [ ] UI states and accessibility, contract tests, PWA if time
+- [x] Redis pub/sub, run 2 instances locally, one simulator leader
+- [x] UI states and accessibility, contract tests, PWA if time
 Check: a client on instance B gets balls produced by instance A.
 
 ## Phase 7: submit (Sun 27, finish by evening)
