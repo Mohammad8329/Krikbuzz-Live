@@ -9,12 +9,19 @@ import { createPool } from './db/pool.js';
 import { seedAdmin } from './db/seedAdmin.js';
 import { DEFAULT_SIMULATOR_INTERVAL_MS, DEMO_MATCH_ID } from './domain/demoMatch.js';
 import { createChatRepository } from './repositories/chatRepository.js';
+import { createCommentaryRepository } from './repositories/commentaryRepository.js';
 import { createMatchRepository } from './repositories/matchRepository.js';
+import { createMatchStatsRepository } from './repositories/matchStatsRepository.js';
 import { createPredictionRepository } from './repositories/predictionRepository.js';
 import { createUserRepository } from './repositories/userRepository.js';
+import { createAskService } from './services/askService.js';
+import { createCommentaryService } from './services/commentaryService.js';
+import { createGeminiClient } from './services/geminiClient.js';
+import { createGeminiModerationCheck } from './services/llmModeration.js';
 import { scoreCompletedOverIfNeeded } from './services/predictionScorer.js';
 import { createInMemoryRateLimiter } from './services/rateLimiter.js';
 import { createSimulatorManager } from './services/simulatorManager.js';
+import { buildInningsSummary } from './services/summaryService.js';
 import { createWsHub } from './ws/hub.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,15 +53,48 @@ async function main(): Promise<void> {
   const matchRepository = createMatchRepository(pool);
   const predictionRepository = createPredictionRepository(pool);
   const chatRepository = createChatRepository(pool);
+  const commentaryRepository = createCommentaryRepository(pool);
+  const matchStatsRepository = createMatchStatsRepository(pool);
   const chatRateLimiter = createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 });
   const demoMatch = await matchRepository.ensureDemoMatch();
 
+  const geminiClient = createGeminiClient(config.geminiApiKey);
+  if (geminiClient.isConfigured()) {
+    console.log(
+      `Gemini AI enabled (commentary=${config.commentaryModel}, max ${config.commentaryMaxPerMin}/min; ask=${config.chatAskModel}).`,
+    );
+  } else {
+    console.log('GEMINI_API_KEY not set — using template commentary and fallback Ask router.');
+  }
+
   let hub: ReturnType<typeof createWsHub> | undefined;
+
+  const commentaryService = createCommentaryService({
+    geminiClient,
+    model: config.commentaryModel,
+    commentaryRepository,
+    maxCallsPerMin: config.commentaryMaxPerMin,
+    onCommentary: (item) => {
+      hub?.broadcastCommentary(item);
+    },
+  });
+
+  const askService = createAskService({
+    geminiClient,
+    model: config.chatAskModel,
+    statsRepository: matchStatsRepository,
+  });
+
+  const llmModerationCheck = createGeminiModerationCheck(geminiClient, config.chatAskModel);
+
   const simulatorManager = createSimulatorManager({
     matchRepository,
     intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
     onBall: async (ball, meta) => {
+      // Ball always goes out first; commentary and summary run asynchronously so LLMs never block.
       hub?.broadcastBall(ball);
+      commentaryService.enqueue(ball);
+
       try {
         await scoreCompletedOverIfNeeded(
           ball,
@@ -68,6 +108,22 @@ async function main(): Promise<void> {
       } catch (err) {
         console.error('Prediction scoring failed:', err);
       }
+
+      if (meta.inningsEnded) {
+        void buildInningsSummary(
+          ball.matchId,
+          ball.cycle,
+          ball.innings,
+          demoMatch.teams,
+          matchStatsRepository,
+        )
+          .then((summary) => {
+            hub?.broadcastSummary(summary);
+          })
+          .catch((err: unknown) => {
+            console.error('Innings summary generation failed:', err);
+          });
+      }
     },
   });
 
@@ -78,11 +134,13 @@ async function main(): Promise<void> {
     predictionRepository,
     chatRepository,
     chatRateLimiter,
+    askService,
     simulatorManager,
     jwtSecret: config.jwtSecret,
     jwtExpiresIn: config.jwtExpiresIn,
     bcryptRounds: config.bcryptRounds,
     webDistDir,
+    llmModerationCheck,
     onChat: (message) => {
       hub?.broadcastChat(message);
     },
@@ -94,6 +152,7 @@ async function main(): Promise<void> {
     matchRepository,
     chatRepository,
     predictionRepository,
+    commentaryRepository,
   });
 
   await simulatorManager.start(demoMatch.id);

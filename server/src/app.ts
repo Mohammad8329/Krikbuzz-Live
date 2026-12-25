@@ -6,12 +6,15 @@ import type { ChatRepository } from './repositories/chatRepository.js';
 import type { MatchRepository } from './repositories/matchRepository.js';
 import type { PredictionRepository } from './repositories/predictionRepository.js';
 import type { UserRepository } from './repositories/userRepository.js';
+import { createAskRouter } from './routes/ask.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
 import { createSimulateRouter } from './routes/simulate.js';
+import type { AskService } from './services/askService.js';
+import type { LlmModerationCheck } from './services/moderation.js';
 import type { RateLimiter } from './services/rateLimiter.js';
 import type { SimulatorManager } from './services/simulatorManager.js';
 
@@ -21,11 +24,13 @@ export interface AppDependencies {
   predictionRepository: PredictionRepository;
   chatRepository: ChatRepository;
   chatRateLimiter: RateLimiter;
+  askService: AskService;
   simulatorManager: SimulatorManager;
   jwtSecret: string;
   jwtExpiresIn: string;
   bcryptRounds: number;
   webDistDir?: string;
+  llmModerationCheck?: LlmModerationCheck;
   onChat?: (message: ChatMessage) => void;
 }
 
@@ -60,7 +65,16 @@ export function createApp(deps: AppDependencies): Express {
       matchRepository: deps.matchRepository,
       chatRepository: deps.chatRepository,
       rateLimiter: deps.chatRateLimiter,
+      llmModerationCheck: deps.llmModerationCheck,
       onChat: deps.onChat,
+    }),
+  );
+  app.use(
+    '/api',
+    createAskRouter({
+      jwtSecret: deps.jwtSecret,
+      matchRepository: deps.matchRepository,
+      askService: deps.askService,
     }),
   );
   app.use('/api', createSimulateRouter(deps.jwtSecret, deps.simulatorManager));

@@ -27,6 +27,8 @@ import {
   type UpsertAdminInput,
   type UserRepository,
 } from '../src/repositories/userRepository.js';
+import { createAskService, REFUSAL_MESSAGE } from '../src/services/askService.js';
+import type { GeminiClient } from '../src/services/geminiClient.js';
 import { scoreCompletedOverIfNeeded } from '../src/services/predictionScorer.js';
 import { createInMemoryRateLimiter } from '../src/services/rateLimiter.js';
 import {
@@ -276,12 +278,61 @@ describe('HTTP API (Phases 1–4)', () => {
       { email: 'admin@example.com', password: 'AdminPassword123!', name: 'Match Admin' },
       TEST_BCRYPT_ROUNDS,
     );
+    const offlineGemini: GeminiClient = {
+      isConfigured: () => false,
+      generateText: async () => null,
+    };
+    const fakeAskService = createAskService({
+      geminiClient: offlineGemini,
+      model: 'gemini-3.1-flash-lite',
+      statsRepository: {
+        async getCurrentInnings() {
+          return 1;
+        },
+        async getScore(_m, _c, innings) {
+          return { innings, runs: 10, wickets: 0, legalBalls: 6, overs: '1.0', runRate: 10 };
+        },
+        async getTopScorer() {
+          return {
+            batter: 'R. Sharma',
+            innings: 1,
+            runs: 10,
+            ballsFaced: 6,
+            fours: 2,
+            sixes: 0,
+            out: false,
+          };
+        },
+        async getBatterStats() {
+          return null;
+        },
+        async getBowlerFigures() {
+          return null;
+        },
+        async getBestBowler() {
+          return null;
+        },
+        async getLastWicket() {
+          return null;
+        },
+        async getPartnership() {
+          return { innings: 1, runs: 10, balls: 6, batters: ['R. Sharma', 'I. Kishan'] };
+        },
+        async getBoundaries() {
+          return { innings: 1, fours: 2, sixes: 0, totalBoundaries: 2 };
+        },
+        async getBestOver() {
+          return { over: 1, runs: 10 };
+        },
+      },
+    });
     app = createApp({
       userRepository: userRepo,
       matchRepository: matchRepo,
       predictionRepository: predictionRepo,
       chatRepository: chatRepo,
       chatRateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
+      askService: fakeAskService,
       simulatorManager: simulator,
       jwtSecret: TEST_JWT_SECRET,
       jwtExpiresIn: '1h',
@@ -600,6 +651,37 @@ describe('HTTP API (Phases 1–4)', () => {
       .send({ text: 'One too many!' });
     expect(sixth.status).toBe(429);
     expect(sixth.headers['retry-after']).toBeDefined();
+  });
+
+  it('POST /api/matches/demo/ask enforces auth, answers from DB, and refuses predictions', async () => {
+    const unauth = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Who is the top scorer?' });
+    expect(unauth.status).toBe(401);
+
+    const fan = await signupFan('asker@example.com', 'Kiran');
+    const authHeader = `Bearer ${fan.token}`;
+
+    const bad = await request(app)
+      .post('/api/matches/demo/ask')
+      .set('Authorization', authHeader)
+      .send({ question: '' });
+    expect(bad.status).toBe(400);
+
+    const topRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .set('Authorization', authHeader)
+      .send({ question: 'Who is the top scorer?' });
+    expect(topRes.status).toBe(200);
+    expect(topRes.body.answer).toContain('R. Sharma');
+    expect(topRes.body.answer).toContain('10 runs');
+
+    const refuseRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .set('Authorization', authHeader)
+      .send({ question: 'Who will win?' });
+    expect(refuseRes.status).toBe(200);
+    expect(refuseRes.body.answer).toBe(REFUSAL_MESSAGE);
   });
 
   it('returns 404 for unknown /api routes and 400 for malformed JSON', async () => {

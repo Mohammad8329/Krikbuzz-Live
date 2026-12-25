@@ -16,6 +16,10 @@ const envSchema = z.object({
   ADMIN_PASSWORD: z.string().min(8).max(128).optional(),
   ADMIN_NAME: z.string().trim().min(1).max(80).optional(),
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(10),
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  COMMENTARY_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
+  CHAT_ASK_MODEL: z.string().trim().min(1).default('gemini-3.1-flash-lite'),
+  COMMENTARY_MAX_PER_MIN: z.coerce.number().int().min(1).max(60).default(10),
 });
 
 export interface AppConfig {
@@ -31,12 +35,22 @@ export interface AppConfig {
     name: string;
   };
   bcryptRounds: number;
+  geminiApiKey?: string;
+  commentaryModel: string;
+  chatAskModel: string;
+  commentaryMaxPerMin: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  // Treat empty strings from .env templates as unset for optional admin fields.
+  // Treat empty strings from .env templates as unset for optional fields.
   const normalized: NodeJS.ProcessEnv = { ...env };
-  for (const key of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'ADMIN_NAME', 'DATABASE_URL'] as const) {
+  for (const key of [
+    'ADMIN_EMAIL',
+    'ADMIN_PASSWORD',
+    'ADMIN_NAME',
+    'DATABASE_URL',
+    'GEMINI_API_KEY',
+  ] as const) {
     if (normalized[key] === '') {
       delete normalized[key];
     }
@@ -86,5 +100,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jwtExpiresIn: data.JWT_EXPIRES_IN,
     adminSeed,
     bcryptRounds: data.BCRYPT_ROUNDS,
+    geminiApiKey: data.GEMINI_API_KEY,
+    commentaryModel: data.COMMENTARY_MODEL,
+    chatAskModel: data.CHAT_ASK_MODEL,
+    commentaryMaxPerMin: data.COMMENTARY_MAX_PER_MIN,
   };
 }

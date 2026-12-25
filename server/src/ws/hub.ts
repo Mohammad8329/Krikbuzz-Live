@@ -4,13 +4,18 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type {
   BallRecord,
   ChatMessage,
+  CommentaryItem,
+  InningsSummary,
   LeaderboardEntry,
   WsBallMessage,
   WsChatMessage,
+  WsCommentaryMessage,
   WsLeaderboardMessage,
   WsServerMessage,
+  WsSummaryMessage,
 } from '@krikbuzz/shared';
 import type { ChatRepository } from '../repositories/chatRepository.js';
+import type { CommentaryRepository } from '../repositories/commentaryRepository.js';
 import type { MatchRepository } from '../repositories/matchRepository.js';
 import type { PredictionRepository } from '../repositories/predictionRepository.js';
 
@@ -29,13 +34,16 @@ export interface WsHubOptions {
   matchRepository: MatchRepository;
   chatRepository?: ChatRepository;
   predictionRepository?: PredictionRepository;
+  commentaryRepository?: CommentaryRepository;
   heartbeatMs?: number;
 }
 
 export interface WsHub {
   broadcastBall(ball: BallRecord, producedAt?: number): void;
+  broadcastCommentary(item: CommentaryItem): void;
   broadcastChat(message: ChatMessage): void;
   broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void;
+  broadcastSummary(summary: InningsSummary): void;
   getClientCount(matchId?: string): number;
   close(): Promise<void>;
 }
@@ -83,7 +91,8 @@ function sendRaw(client: ClientState, message: WsServerMessage): void {
 }
 
 export function createWsHub(options: WsHubOptions): WsHub {
-  const { server, matchRepository, chatRepository, predictionRepository } = options;
+  const { server, matchRepository, chatRepository, predictionRepository, commentaryRepository } =
+    options;
   const heartbeatMs = options.heartbeatMs ?? 30_000;
 
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -111,7 +120,10 @@ export function createWsHub(options: WsHubOptions): WsHub {
     }
   }
 
-  function broadcastEvent(matchId: string, message: WsChatMessage | WsLeaderboardMessage): void {
+  function broadcastEvent(
+    matchId: string,
+    message: WsCommentaryMessage | WsChatMessage | WsLeaderboardMessage | WsSummaryMessage,
+  ): void {
     const group = clientsByMatch.get(matchId);
     if (!group || group.size === 0) {
       return;
@@ -202,7 +214,19 @@ export function createWsHub(options: WsHubOptions): WsHub {
         }
         client.buffering = false;
 
-        // Optional initial snapshots for chat and leaderboard (do not affect ball seq replay).
+        // Initial snapshots for commentary, chat, and leaderboard (after gap-free ball replay).
+        if (commentaryRepository && !client.closed) {
+          const recentCommentary = await commentaryRepository.getRecentForMatch(matchId, 50);
+          for (const item of recentCommentary) {
+            sendRaw(client, {
+              type: 'commentary',
+              matchId: item.matchId,
+              seq: item.seq,
+              text: item.text,
+              isAi: item.isAi,
+            });
+          }
+        }
         if (chatRepository && !client.closed) {
           const recentChat = await chatRepository.listRecent(matchId, 30);
           for (const chatMsg of recentChat) {
@@ -243,12 +267,26 @@ export function createWsHub(options: WsHubOptions): WsHub {
       }
     },
 
+    broadcastCommentary(item: CommentaryItem): void {
+      broadcastEvent(item.matchId, {
+        type: 'commentary',
+        matchId: item.matchId,
+        seq: item.seq,
+        text: item.text,
+        isAi: item.isAi,
+      });
+    },
+
     broadcastChat(message: ChatMessage): void {
       broadcastEvent(message.matchId, { type: 'chat', matchId: message.matchId, message });
     },
 
     broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void {
       broadcastEvent(matchId, { type: 'leaderboard', matchId, leaderboard });
+    },
+
+    broadcastSummary(summary: InningsSummary): void {
+      broadcastEvent(summary.matchId, { type: 'summary', matchId: summary.matchId, summary });
     },
 
     getClientCount(matchId?: string): number {

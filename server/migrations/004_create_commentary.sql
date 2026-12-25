@@ -1,0 +1,14 @@
+CREATE TABLE IF NOT EXISTS commentary (
+  facts_hash TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ball_commentary (
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  seq BIGINT NOT NULL,
+  text TEXT NOT NULL,
+  is_ai BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (match_id, seq)
+);

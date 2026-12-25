@@ -137,12 +137,39 @@ export interface ChatResponse {
   message: ChatMessage;
 }
 
+export interface AskResponse {
+  answer: string;
+}
+
+export interface CommentaryItem {
+  matchId: string;
+  seq: number;
+  text: string;
+  isAi: boolean;
+}
+
+export interface InningsSummary {
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  title: string;
+  highlights: [string, string, string];
+}
+
 export interface WsBallMessage {
   type: 'ball';
   matchId: string;
   seq: number;
   ball: BallRecord;
   producedAt?: number;
+}
+
+export interface WsCommentaryMessage {
+  type: 'commentary';
+  matchId: string;
+  seq: number;
+  text: string;
+  isAi: boolean;
 }
 
 export interface WsChatMessage {
@@ -157,7 +184,18 @@ export interface WsLeaderboardMessage {
   leaderboard: LeaderboardEntry[];
 }
 
-export type WsServerMessage = WsBallMessage | WsChatMessage | WsLeaderboardMessage;
+export interface WsSummaryMessage {
+  type: 'summary';
+  matchId: string;
+  summary: InningsSummary;
+}
+
+export type WsServerMessage =
+  | WsBallMessage
+  | WsCommentaryMessage
+  | WsChatMessage
+  | WsLeaderboardMessage
+  | WsSummaryMessage;
 
 export {
   BALLS_PER_OVER,
