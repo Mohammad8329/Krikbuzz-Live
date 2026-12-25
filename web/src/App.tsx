@@ -8,6 +8,7 @@ import { FeedTab } from './components/FeedTab';
 import { LeaderboardTab } from './components/LeaderboardTab';
 import { NavBar, type ActiveTab, type NavItem } from './components/NavBar';
 import { PredictTab } from './components/PredictTab';
+import { getUserInitials, ProfileDrawer } from './components/ProfileDrawer';
 import { ScoreboardCard } from './components/ScoreboardCard';
 import { getTeamCode, TeamLogo } from './components/TeamLogo';
 import { useMatchFeed } from './hooks/useMatchFeed';
@@ -30,6 +31,7 @@ export function App() {
   const feed = useMatchFeed(DEMO_MATCH_ID);
   const [activeTab, setActiveTab] = useState<ActiveTab>('feed');
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
   const [user, setUser] = useState<PublicUser | null>(readStoredUser);
 
@@ -130,23 +132,18 @@ export function App() {
             </span>
 
             {user ? (
-              <div className="user-chip">
+              <button
+                type="button"
+                className="avatar-trigger"
+                aria-label={`Open profile for ${user.name}`}
+                aria-haspopup="dialog"
+                aria-expanded={profileDrawerOpen}
+                onClick={() => setProfileDrawerOpen(true)}
+              >
                 <span className="avatar" aria-hidden="true">
-                  {user.name.slice(0, 1).toUpperCase()}
+                  {getUserInitials(user.name)}
                 </span>
-                <span className="user-name">{user.name}</span>
-                <span className={isAdmin ? 'role-pill pill-admin' : 'role-pill'}>
-                  {user.role}
-                </span>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={handleLogout}
-                  aria-label="Log out"
-                >
-                  Log out
-                </button>
-              </div>
+              </button>
             ) : (
               <button
                 type="button"
@@ -320,6 +317,22 @@ export function App() {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={handleAuthenticated}
+      />
+
+      <ProfileDrawer
+        open={profileDrawerOpen}
+        user={user}
+        matchLabel={
+          feed.match ? `${feed.match.teams.home} vs ${feed.match.teams.away}` : undefined
+        }
+        userChatCount={
+          user ? feed.chatMessages.filter((m) => m.userId === user.id).length : 0
+        }
+        leaderboardEntry={
+          user ? feed.leaderboard.find((e) => e.userId === user.id) ?? null : null
+        }
+        onClose={() => setProfileDrawerOpen(false)}
+        onLogout={handleLogout}
       />
     </div>
   );

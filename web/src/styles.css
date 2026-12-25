@@ -140,35 +140,38 @@ body {
   color: #fca5a5;
 }
 
-.user-chip {
-  display: flex;
+.avatar-trigger {
+  display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 0.18rem 0.3rem 0.18rem 0.2rem;
+  justify-content: center;
+  padding: 2px;
   border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.avatar-trigger:hover {
+  border-color: var(--nav-active);
+}
+
+.avatar-trigger:focus-visible {
+  outline: 2px solid var(--nav-active);
+  outline-offset: 2px;
 }
 
 .avatar {
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.85rem;
+  height: 1.85rem;
   border-radius: 999px;
   background: var(--nav-active);
   color: #ffffff;
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.user-name {
-  font-size: 0.8rem;
-  font-weight: 600;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .btn-header {
@@ -179,17 +182,6 @@ body {
   padding: 0.35rem 0.85rem;
   font-size: 0.8rem;
   font-weight: 700;
-  cursor: pointer;
-}
-
-.btn-ghost {
-  background: transparent;
-  color: #cbd5e1;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 999px;
-  padding: 0.18rem 0.5rem;
-  font-size: 0.72rem;
-  font-weight: 600;
   cursor: pointer;
 }
 
