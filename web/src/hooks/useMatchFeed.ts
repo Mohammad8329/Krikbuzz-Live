@@ -41,7 +41,7 @@ export interface MatchFeedResult {
   retryNow: () => void;
 }
 
-const MAX_CHAT_ITEMS = 100;
+const MAX_CHAT_ITEMS = 200;
 const SNAPSHOT_STORAGE_KEY = 'krikbuzz_offline_snapshot';
 
 function readOfflineSnapshot(): MatchSummary | null {

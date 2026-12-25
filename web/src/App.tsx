@@ -235,8 +235,12 @@ export function App() {
               {effectiveTab === 'chat' && (
                 <ChatTab
                   matchId={DEMO_MATCH_ID}
+                  roomTitle={`${getTeamCode(feed.match.teams.home)} vs ${getTeamCode(feed.match.teams.away)} · Live Chat`}
                   token={token}
+                  currentUser={user ? { id: user.id, name: user.name } : null}
                   messages={feed.chatMessages}
+                  connection={feed.connection}
+                  reconnectAttempt={feed.reconnectAttempt}
                   onRequestAuth={() => setAuthModalOpen(true)}
                 />
               )}
