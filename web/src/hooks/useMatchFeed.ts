@@ -6,6 +6,7 @@ import {
   type LeaderboardEntry,
   type LeaderboardResponse,
   type MatchesResponse,
+  type MatchStatus,
   type MatchSummary,
   type Scoreboard,
   type WsServerMessage,
@@ -36,6 +37,7 @@ export interface MatchFeedResult {
   chatMessages: ChatMessage[];
   leaderboard: LeaderboardEntry[];
   latestSummary: InningsSummary | null;
+  setMatchStatus: (status: MatchStatus) => void;
   retryNow: () => void;
 }
 
@@ -280,6 +282,9 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
     chatMessages,
     leaderboard,
     latestSummary,
+    setMatchStatus: (status: MatchStatus) => {
+      setMatch((prev) => (prev ? { ...prev, status } : prev));
+    },
     retryNow: () => setRetryTick((t) => t + 1),
   };
 }
