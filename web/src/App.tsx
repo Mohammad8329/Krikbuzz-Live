@@ -127,24 +127,28 @@ export function App() {
 
       <header className="site-header">
         <div className="header-inner">
-          <div className="brand">
-            <img src="/icon.svg" alt="" width={28} height={28} className="brand-icon" />
-            <div className="brand-copy">
-              <h1>Krikbuzz Live</h1>
-              {feed.match && (
-                <p className="brand-sub">
-                  {getTeamCode(feed.match.teams.home)} vs {getTeamCode(feed.match.teams.away)} · T20
-                </p>
-              )}
-            </div>
+          <div className="header-left">
+            <span
+              className={`conn-pill conn-${feed.connection}`}
+              role="status"
+              aria-live="polite"
+            >
+              {feed.connection === 'live' && '• LIVE'}
+              {feed.connection === 'connecting' && 'CONNECTING'}
+              {feed.connection === 'reconnecting' && `RETRY (${feed.reconnectAttempt})`}
+              {feed.connection === 'error' && 'OFFLINE'}
+            </span>
+            {feed.match && (
+              <p className="brand-sub">
+                {getTeamCode(feed.match.teams.home)} vs {getTeamCode(feed.match.teams.away)} · T20
+              </p>
+            )}
           </div>
 
-          <NavBar
-            items={navItems}
-            activeTab={effectiveTab}
-            onSelect={setActiveTab}
-            variant="desktop"
-          />
+          <div className="brand">
+            <img src="/icon.svg" alt="" width={28} height={28} className="brand-icon" />
+            <h1>Krikbuzz</h1>
+          </div>
 
           <div className="header-actions">
             <button
@@ -175,17 +179,6 @@ export function App() {
               </span>
             </button>
 
-            <span
-              className={`conn-pill conn-${feed.connection}`}
-              role="status"
-              aria-live="polite"
-            >
-              {feed.connection === 'live' && '● Live'}
-              {feed.connection === 'connecting' && 'Connecting…'}
-              {feed.connection === 'reconnecting' && `Retry (${feed.reconnectAttempt})`}
-              {feed.connection === 'error' && 'Offline'}
-            </span>
-
             {user ? (
               <button
                 type="button"
@@ -209,6 +202,15 @@ export function App() {
               </button>
             )}
           </div>
+        </div>
+
+        <div className="desktop-nav-bar">
+          <NavBar
+            items={navItems}
+            activeTab={effectiveTab}
+            onSelect={setActiveTab}
+            variant="desktop"
+          />
         </div>
       </header>
 
