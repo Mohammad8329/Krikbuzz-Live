@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import dotenv from 'dotenv';
+import { Redis } from 'ioredis';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { WsServerMessage } from '@krikbuzz/shared';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { runMigrations } from './db/migrate.js';
@@ -17,9 +19,14 @@ import { createUserRepository } from './repositories/userRepository.js';
 import { createAskService } from './services/askService.js';
 import { createCommentaryService } from './services/commentaryService.js';
 import { createGeminiClient } from './services/geminiClient.js';
+import { createLeaderElection } from './services/leaderElection.js';
 import { createGeminiModerationCheck } from './services/llmModeration.js';
 import { scoreCompletedOverIfNeeded } from './services/predictionScorer.js';
-import { createInMemoryRateLimiter } from './services/rateLimiter.js';
+import { createLocalEventBus, createRedisEventBus } from './services/pubsub.js';
+import {
+  createInMemoryRateLimiter,
+  createRedisRateLimiter,
+} from './services/rateLimiter.js';
 import { createSimulatorManager } from './services/simulatorManager.js';
 import { buildInningsSummary } from './services/summaryService.js';
 import { createWsHub } from './ws/hub.js';
@@ -55,27 +62,64 @@ async function main(): Promise<void> {
   const chatRepository = createChatRepository(pool);
   const commentaryRepository = createCommentaryRepository(pool);
   const matchStatsRepository = createMatchStatsRepository(pool);
-  const chatRateLimiter = createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 });
   const demoMatch = await matchRepository.ensureDemoMatch();
+
+  // Pub/sub & distributed rate limits via Redis when REDIS_URL is configured; local fallback otherwise.
+  let rateLimitRedis: Redis | undefined;
+  const eventBus = config.redisUrl
+    ? createRedisEventBus(config.redisUrl)
+    : createLocalEventBus();
+
+  if (config.redisUrl) {
+    rateLimitRedis = new Redis(config.redisUrl, {
+      maxRetriesPerRequest: 2,
+      enableReadyCheck: true,
+    });
+    rateLimitRedis.on('error', (err) => {
+      console.error('Redis rate-limit client error:', err.message);
+    });
+    console.log(`[${config.instanceId}] Redis pub/sub and rate limits enabled.`);
+  } else {
+    console.log(`[${config.instanceId}] REDIS_URL not set — running with single-instance event bus.`);
+  }
+
+  const chatRateLimiter = rateLimitRedis
+    ? createRedisRateLimiter(rateLimitRedis, { limit: 5, windowMs: 10_000 })
+    : createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 });
+
+  const commentaryRateLimiter = rateLimitRedis
+    ? createRedisRateLimiter(rateLimitRedis, { limit: config.commentaryMaxPerMin, windowMs: 60_000 })
+    : createInMemoryRateLimiter({ limit: config.commentaryMaxPerMin, windowMs: 60_000 });
+
+  const publishEvent = (event: WsServerMessage): void => {
+    void eventBus.publish(event).catch((err: unknown) => {
+      console.error('Failed to publish event:', err);
+    });
+  };
 
   const geminiClient = createGeminiClient(config.geminiApiKey);
   if (geminiClient.isConfigured()) {
     console.log(
-      `Gemini AI enabled (commentary=${config.commentaryModel}, max ${config.commentaryMaxPerMin}/min; ask=${config.chatAskModel}).`,
+      `[${config.instanceId}] Gemini AI enabled (commentary=${config.commentaryModel}, max ${config.commentaryMaxPerMin}/min; ask=${config.chatAskModel}).`,
     );
   } else {
-    console.log('GEMINI_API_KEY not set — using template commentary and fallback Ask router.');
+    console.log(`[${config.instanceId}] GEMINI_API_KEY not set — using template commentary and fallback Ask router.`);
   }
-
-  let hub: ReturnType<typeof createWsHub> | undefined;
 
   const commentaryService = createCommentaryService({
     geminiClient,
     model: config.commentaryModel,
     commentaryRepository,
     maxCallsPerMin: config.commentaryMaxPerMin,
+    rateLimiter: commentaryRateLimiter,
     onCommentary: (item) => {
-      hub?.broadcastCommentary(item);
+      publishEvent({
+        type: 'commentary',
+        matchId: item.matchId,
+        seq: item.seq,
+        text: item.text,
+        isAi: item.isAi,
+      });
     },
   });
 
@@ -91,8 +135,14 @@ async function main(): Promise<void> {
     matchRepository,
     intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
     onBall: async (ball, meta) => {
-      // Ball always goes out first; commentary and summary run asynchronously so LLMs never block.
-      hub?.broadcastBall(ball);
+      // Ball publishes first; commentary and summary run asynchronously so LLMs never block.
+      publishEvent({
+        type: 'ball',
+        matchId: ball.matchId,
+        seq: ball.seq,
+        ball,
+        producedAt: Date.now(),
+      });
       commentaryService.enqueue(ball);
 
       try {
@@ -102,7 +152,7 @@ async function main(): Promise<void> {
           matchRepository,
           predictionRepository,
           (matchId, leaderboard) => {
-            hub?.broadcastLeaderboard(matchId, leaderboard);
+            publishEvent({ type: 'leaderboard', matchId, leaderboard });
           },
         );
       } catch (err) {
@@ -118,7 +168,7 @@ async function main(): Promise<void> {
           matchStatsRepository,
         )
           .then((summary) => {
-            hub?.broadcastSummary(summary);
+            publishEvent({ type: 'summary', matchId: summary.matchId, summary });
           })
           .catch((err: unknown) => {
             console.error('Innings summary generation failed:', err);
@@ -142,12 +192,12 @@ async function main(): Promise<void> {
     webDistDir,
     llmModerationCheck,
     onChat: (message) => {
-      hub?.broadcastChat(message);
+      publishEvent({ type: 'chat', matchId: message.matchId, message });
     },
   });
 
   const server = createServer(app);
-  hub = createWsHub({
+  const hub = createWsHub({
     server,
     matchRepository,
     chatRepository,
@@ -155,21 +205,73 @@ async function main(): Promise<void> {
     commentaryRepository,
   });
 
-  await simulatorManager.start(demoMatch.id);
-  console.log(`Simulator running for match "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`);
+  // Every instance forwards all bus events to its own connected WebSocket clients.
+  await eventBus.subscribe((event) => {
+    switch (event.type) {
+      case 'ball':
+        hub.broadcastBall(event.ball, event.producedAt);
+        break;
+      case 'commentary':
+        hub.broadcastCommentary({
+          matchId: event.matchId,
+          seq: event.seq,
+          text: event.text,
+          isAi: event.isAi,
+        });
+        break;
+      case 'chat':
+        hub.broadcastChat(event.message);
+        break;
+      case 'leaderboard':
+        hub.broadcastLeaderboard(event.matchId, event.leaderboard);
+        break;
+      case 'summary':
+        hub.broadcastSummary(event.summary);
+        break;
+    }
+  });
+
+  // Postgres advisory lock ensures only one instance runs the demo simulator at a time.
+  const leaderElection = createLeaderElection({
+    pool,
+    instanceId: config.instanceId,
+    onBecomeLeader: async () => {
+      await simulatorManager.start(demoMatch.id);
+      console.log(
+        `[${config.instanceId}] Acquired simulator leader lock — simulating "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`,
+      );
+    },
+    onLoseLeader: () => {
+      simulatorManager.stopAll();
+      console.log(`[${config.instanceId}] Lost simulator leader lock — stopped local simulator.`);
+    },
+  });
+
+  const isLeader = await leaderElection.start();
+  if (!isLeader) {
+    console.log(
+      `[${config.instanceId}] Running as follower — waiting for leader lock and serving WS clients via pub/sub.`,
+    );
+  }
 
   server.listen(config.port, () => {
-    console.log(`Krikbuzz Live server listening on port ${config.port}`);
+    console.log(`[${config.instanceId}] Krikbuzz Live server listening on port ${config.port}`);
   });
 
   const shutdown = (): void => {
-    simulatorManager.stopAll();
-    void hub?.close().finally(() => {
+    void (async () => {
+      await leaderElection.stop();
+      simulatorManager.stopAll();
+      await eventBus.close();
+      if (rateLimitRedis && rateLimitRedis.status !== 'end') {
+        await rateLimitRedis.quit().catch(() => undefined);
+      }
+      await hub.close();
       server.close(async () => {
         await pool.end();
         process.exit(0);
       });
-    });
+    })();
   };
 
   process.on('SIGTERM', shutdown);

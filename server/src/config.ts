@@ -20,6 +20,8 @@ const envSchema = z.object({
   COMMENTARY_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
   CHAT_ASK_MODEL: z.string().trim().min(1).default('gemini-3.1-flash-lite'),
   COMMENTARY_MAX_PER_MIN: z.coerce.number().int().min(1).max(60).default(10),
+  REDIS_URL: z.string().min(1).optional(),
+  INSTANCE_ID: z.string().trim().min(1).optional(),
 });
 
 export interface AppConfig {
@@ -39,6 +41,8 @@ export interface AppConfig {
   commentaryModel: string;
   chatAskModel: string;
   commentaryMaxPerMin: number;
+  redisUrl?: string;
+  instanceId: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -50,6 +54,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     'ADMIN_NAME',
     'DATABASE_URL',
     'GEMINI_API_KEY',
+    'REDIS_URL',
+    'INSTANCE_ID',
   ] as const) {
     if (normalized[key] === '') {
       delete normalized[key];
@@ -104,5 +110,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     commentaryModel: data.COMMENTARY_MODEL,
     chatAskModel: data.CHAT_ASK_MODEL,
     commentaryMaxPerMin: data.COMMENTARY_MAX_PER_MIN,
+    redisUrl: data.REDIS_URL,
+    instanceId: data.INSTANCE_ID ?? `instance-${data.PORT}`,
   };
 }

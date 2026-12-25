@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export interface RateLimitResult {
   allowed: boolean;
   remaining: number;
@@ -12,6 +14,14 @@ export interface SlidingWindowOptions {
   limit: number;
   windowMs: number;
   now?: () => number;
+}
+
+export interface RedisEvalClient {
+  eval(
+    script: string,
+    numKeys: number,
+    ...args: Array<string | number>
+  ): Promise<unknown>;
 }
 
 export function createInMemoryRateLimiter(options: SlidingWindowOptions): RateLimiter {
@@ -54,6 +64,69 @@ export function createInMemoryRateLimiter(options: SlidingWindowOptions): RateLi
         remaining: Math.max(0, limit - active.length),
         retryAfterMs: 0,
       };
+    },
+  };
+}
+
+// Atomic sliding-window rate limit using a Redis sorted set.
+const SLIDING_WINDOW_LUA = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+local count = redis.call('ZCARD', key)
+
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry = window
+  if oldest[2] then
+    retry = math.max(0, tonumber(oldest[2]) + window - now)
+  end
+  return {0, 0, retry}
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, window)
+return {1, limit - count - 1, 0}
+`;
+
+export function createRedisRateLimiter(
+  redis: RedisEvalClient,
+  options: SlidingWindowOptions,
+): RateLimiter {
+  const { limit, windowMs } = options;
+  const now = options.now ?? (() => Date.now());
+  const fallback = createInMemoryRateLimiter(options);
+
+  return {
+    async check(key: string): Promise<RateLimitResult> {
+      const current = now();
+      const member = `${current}:${randomUUID()}`;
+      try {
+        const raw = await redis.eval(
+          SLIDING_WINDOW_LUA,
+          1,
+          `rl:${key}`,
+          current,
+          windowMs,
+          limit,
+          member,
+        );
+        if (!Array.isArray(raw) || raw.length < 3) {
+          return fallback.check(key);
+        }
+        return {
+          allowed: Number(raw[0]) === 1,
+          remaining: Math.max(0, Number(raw[1])),
+          retryAfterMs: Math.max(0, Number(raw[2])),
+        };
+      } catch (err) {
+        console.error('Redis rate limiter failed, falling back to in-memory:', err);
+        return fallback.check(key);
+      }
     },
   };
 }
