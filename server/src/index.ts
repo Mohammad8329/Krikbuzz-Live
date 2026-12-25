@@ -131,9 +131,12 @@ async function main(): Promise<void> {
 
   const llmModerationCheck = createGeminiModerationCheck(geminiClient, config.chatAskModel);
 
+  let leaderElection: ReturnType<typeof createLeaderElection> | undefined;
+
   const simulatorManager = createSimulatorManager({
     matchRepository,
     intervalMs: DEFAULT_SIMULATOR_INTERVAL_MS,
+    canAutoSimulate: () => leaderElection?.isLeader() ?? false,
     onBall: async (ball, meta) => {
       // Ball publishes first; commentary and summary run asynchronously so LLMs never block.
       publishEvent({
@@ -231,17 +234,48 @@ async function main(): Promise<void> {
     }
   });
 
+  // When leader is paused by an admin, poll DB periodically so a resume on a follower instance takes effect.
+  let resumeWatcher: ReturnType<typeof setInterval> | undefined;
+  const clearResumeWatcher = (): void => {
+    if (resumeWatcher) {
+      clearInterval(resumeWatcher);
+      resumeWatcher = undefined;
+    }
+  };
+  const ensureResumeWatcher = (): void => {
+    if (resumeWatcher) {
+      return;
+    }
+    resumeWatcher = setInterval(() => {
+      if (!leaderElection?.isLeader() || simulatorManager.isRunning(demoMatch.id)) {
+        return;
+      }
+      void simulatorManager.resumeIfLive(demoMatch.id).catch((err: unknown) => {
+        console.error('Failed to check match resume status:', err);
+      });
+    }, DEFAULT_SIMULATOR_INTERVAL_MS);
+    resumeWatcher.unref?.();
+  };
+
   // Postgres advisory lock ensures only one instance runs the demo simulator at a time.
-  const leaderElection = createLeaderElection({
+  leaderElection = createLeaderElection({
     pool,
     instanceId: config.instanceId,
     onBecomeLeader: async () => {
-      await simulatorManager.start(demoMatch.id);
-      console.log(
-        `[${config.instanceId}] Acquired simulator leader lock — simulating "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`,
-      );
+      const resumed = await simulatorManager.resumeIfLive(demoMatch.id);
+      ensureResumeWatcher();
+      if (resumed) {
+        console.log(
+          `[${config.instanceId}] Acquired simulator leader lock — simulating "${DEMO_MATCH_ID}" every ${DEFAULT_SIMULATOR_INTERVAL_MS}ms`,
+        );
+      } else {
+        console.log(
+          `[${config.instanceId}] Acquired simulator leader lock — match "${DEMO_MATCH_ID}" is paused by admin; staying stopped until resumed.`,
+        );
+      }
     },
     onLoseLeader: () => {
+      clearResumeWatcher();
       simulatorManager.stopAll();
       console.log(`[${config.instanceId}] Lost simulator leader lock — stopped local simulator.`);
     },
@@ -260,6 +294,7 @@ async function main(): Promise<void> {
 
   const shutdown = (): void => {
     void (async () => {
+      clearResumeWatcher();
       await leaderElection.stop();
       simulatorManager.stopAll();
       await eventBus.close();

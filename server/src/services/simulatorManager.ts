@@ -20,12 +20,15 @@ export interface SimulatorManagerOptions {
   matchRepository: MatchRepository;
   intervalMs?: number;
   seed?: number;
+  /** Gate automatic timers (e.g., only the advisory-lock leader should run setInterval). */
+  canAutoSimulate?: () => boolean;
   onBall?: (ball: BallRecord, meta: SimulatorBallMeta) => void | Promise<void>;
 }
 
 export interface SimulatorManager {
   isRunning(matchId: string): boolean;
   start(matchId: string): Promise<boolean>;
+  resumeIfLive(matchId: string): Promise<boolean>;
   stop(matchId: string): Promise<boolean>;
   step(matchId: string): Promise<BallRecord | null>;
   stopAll(): void;
@@ -43,6 +46,7 @@ function isUniqueViolation(err: unknown): boolean {
 export function createSimulatorManager(options: SimulatorManagerOptions): SimulatorManager {
   const intervalMs = options.intervalMs ?? DEFAULT_SIMULATOR_INTERVAL_MS;
   const seed = options.seed ?? DEFAULT_SIMULATOR_SEED;
+  const canAutoSimulate = options.canAutoSimulate ?? (() => true);
   const repo = options.matchRepository;
 
   const states = new Map<string, SimulationState>();
@@ -54,6 +58,26 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
     const next = prev.catch(() => undefined).then(fn);
     chains.set(matchId, next);
     return next;
+  }
+
+  function clearLocalTimer(matchId: string): void {
+    const timer = timers.get(matchId);
+    if (timer) {
+      clearInterval(timer);
+      timers.delete(matchId);
+    }
+  }
+
+  function ensureLocalTimer(matchId: string): void {
+    if (timers.has(matchId) || !canAutoSimulate()) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void serialize(matchId, () => stepInternal(matchId, true, true)).catch((err: unknown) => {
+        console.error(`Simulator tick failed for ${matchId}:`, err);
+      });
+    }, intervalMs);
+    timers.set(matchId, timer);
   }
 
   async function ensureState(matchId: string): Promise<SimulationState | null> {
@@ -80,7 +104,24 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
     return state;
   }
 
-  async function stepInternal(matchId: string, retryOnConflict = true): Promise<BallRecord | null> {
+  async function stepInternal(
+    matchId: string,
+    retryOnConflict = true,
+    fromTimer = false,
+  ): Promise<BallRecord | null> {
+    if (fromTimer) {
+      if (!canAutoSimulate()) {
+        clearLocalTimer(matchId);
+        return null;
+      }
+      // Respect persistent admin pause across instances and concurrent stop requests.
+      const latest = await repo.findMatchById(matchId);
+      if (!latest || latest.status !== 'live') {
+        clearLocalTimer(matchId);
+        return null;
+      }
+    }
+
     const state = await ensureState(matchId);
     if (!state) {
       return null;
@@ -95,7 +136,7 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
         // Another instance (e.g., during a rolling deploy) already inserted this seq.
         // Drop the stale in-memory state, reload from Postgres, and retry once.
         states.delete(matchId);
-        return stepInternal(matchId, false);
+        return stepInternal(matchId, false, fromTimer);
       }
       throw err;
     }
@@ -128,20 +169,23 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
         return false;
       }
 
-      if (!timers.has(matchId)) {
-        const state = await serialize(matchId, () => ensureState(matchId));
-        if (state) {
-          await repo.updateMatchState(matchId, state.cycle, 'live');
-        }
-        const timer = setInterval(() => {
-          void serialize(matchId, () => stepInternal(matchId)).catch((err: unknown) => {
-            console.error(`Simulator tick failed for ${matchId}:`, err);
-          });
-        }, intervalMs);
-        timers.set(matchId, timer);
+      const state = await serialize(matchId, () => ensureState(matchId));
+      const cycle = state?.cycle ?? match.cycle;
+      await repo.updateMatchState(matchId, cycle, 'live');
+      ensureLocalTimer(matchId);
+      return true;
+    },
+
+    async resumeIfLive(matchId: string): Promise<boolean> {
+      const match = await repo.findMatchById(matchId);
+      if (!match || match.status !== 'live') {
+        clearLocalTimer(matchId);
+        return false;
       }
 
-      return true;
+      await serialize(matchId, () => ensureState(matchId));
+      ensureLocalTimer(matchId);
+      return timers.has(matchId);
     },
 
     async stop(matchId: string): Promise<boolean> {
@@ -150,19 +194,14 @@ export function createSimulatorManager(options: SimulatorManagerOptions): Simula
         return false;
       }
 
-      const timer = timers.get(matchId);
-      if (timer) {
-        clearInterval(timer);
-        timers.delete(matchId);
-      }
-
+      clearLocalTimer(matchId);
       const currentCycle = states.get(matchId)?.cycle ?? match.cycle;
       await repo.updateMatchState(matchId, currentCycle, 'paused');
       return true;
     },
 
     async step(matchId: string): Promise<BallRecord | null> {
-      return serialize(matchId, () => stepInternal(matchId));
+      return serialize(matchId, () => stepInternal(matchId, true, false));
     },
 
     stopAll(): void {
