@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeScoreboard,
   type ChatMessage,
+  type InningsSummary,
   type LeaderboardEntry,
   type LeaderboardResponse,
   type MatchesResponse,
@@ -18,6 +19,11 @@ import {
 
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'error';
 
+export interface BallCommentary {
+  text: string;
+  isAi: boolean;
+}
+
 export interface MatchFeedResult {
   match: MatchSummary | null;
   loading: boolean;
@@ -26,8 +32,10 @@ export interface MatchFeedResult {
   reconnectAttempt: number;
   stream: BallStreamState;
   scoreboard: Scoreboard | null;
+  commentaryBySeq: Record<number, BallCommentary>;
   chatMessages: ChatMessage[];
   leaderboard: LeaderboardEntry[];
+  latestSummary: InningsSummary | null;
   retryNow: () => void;
 }
 
@@ -45,8 +53,10 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [stream, setStream] = useState<BallStreamState>(createEmptyBallStreamState);
+  const [commentaryBySeq, setCommentaryBySeq] = useState<Record<number, BallCommentary>>({});
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [latestSummary, setLatestSummary] = useState<InningsSummary | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   const streamRef = useRef<BallStreamState>(createEmptyBallStreamState());
@@ -162,6 +172,14 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
           return;
         }
 
+        if (parsed.type === 'commentary') {
+          setCommentaryBySeq((prev) => ({
+            ...prev,
+            [parsed.seq]: { text: parsed.text, isAi: parsed.isAi },
+          }));
+          return;
+        }
+
         if (parsed.type === 'chat') {
           if (seenChatIdsRef.current.has(parsed.message.id)) {
             return;
@@ -173,6 +191,11 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
 
         if (parsed.type === 'leaderboard') {
           setLeaderboard(parsed.leaderboard);
+          return;
+        }
+
+        if (parsed.type === 'summary') {
+          setLatestSummary(parsed.summary);
         }
       };
 
@@ -222,8 +245,10 @@ export function useMatchFeed(matchId: string): MatchFeedResult {
     reconnectAttempt,
     stream,
     scoreboard,
+    commentaryBySeq,
     chatMessages,
     leaderboard,
+    latestSummary,
     retryNow: () => setRetryTick((t) => t + 1),
   };
 }

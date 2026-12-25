@@ -20,7 +20,7 @@ Check: against the LIVE link, all under 1 s; turn off network, reconnect, no mis
 Check: locked over rejected; duplicate 409; 6th message 429; abuse 422.
 
 ## Phase 5: AI (Fri 25)
-- [ ] Commentary queue with cache and fallback; /ask; innings summary
+- [x] Commentary queue with cache and fallback; /ask; innings summary
 Check: "who is the top scorer?" matches the database; "who will win?" is refused; the feed keeps going with a wrong API key.
 
 ## Phase 6: scale and polish (Sat 26)

@@ -2,6 +2,7 @@ import { type FormEvent, useState } from 'react';
 import {
   getNextOpenOver,
   PREDICTION_BUCKETS,
+  type AskResponse,
   type AuthResponse,
   type ErrorResponse,
   type PredictionBucket,
@@ -14,7 +15,7 @@ import { useMatchFeed } from './hooks/useMatchFeed';
 import { describeBall, formatBallBadge } from './lib/ballStream';
 
 type AuthMode = 'login' | 'signup';
-type ActiveTab = 'feed' | 'predict' | 'chat' | 'board';
+type ActiveTab = 'feed' | 'predict' | 'ask' | 'chat' | 'board';
 
 const DEMO_MATCH_ID = 'demo';
 const MAX_FEED_ITEMS = 50;
@@ -55,6 +56,12 @@ export function App() {
   const [chatText, setChatText] = useState('');
   const [chatSubmitting, setChatSubmitting] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+
+  // Ask the match state
+  const [question, setQuestion] = useState('');
+  const [askSubmitting, setAskSubmitting] = useState(false);
+  const [askAnswer, setAskAnswer] = useState<string | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
 
   const activeInnings = feed.scoreboard
     ? feed.scoreboard.innings[feed.scoreboard.currentInnings - 1] ?? feed.scoreboard.innings[0]
@@ -218,6 +225,44 @@ export function App() {
     }
   }
 
+  async function submitQuestion(textToAsk: string) {
+    if (!token) return;
+    const trimmed = textToAsk.trim();
+    if (!trimmed) return;
+
+    setAskError(null);
+    setAskAnswer(null);
+    setAskSubmitting(true);
+    try {
+      const res = await fetch(`/api/matches/${DEMO_MATCH_ID}/ask`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ question: trimmed }),
+      });
+
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({ error: 'Failed' }))) as ErrorResponse;
+        setAskError(errBody.error || `HTTP ${res.status}`);
+        return;
+      }
+
+      const body = (await res.json()) as AskResponse;
+      setAskAnswer(body.answer);
+    } catch {
+      setAskError('Network error while asking the match.');
+    } finally {
+      setAskSubmitting(false);
+    }
+  }
+
+  function handleAskSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submitQuestion(question);
+  }
+
   return (
     <main className="page">
       <header className="topbar">
@@ -315,13 +360,25 @@ export function App() {
             )}
           </section>
 
+          {feed.latestSummary && (
+            <section className="card summary-card" aria-label="Innings summary">
+              <h2>{feed.latestSummary.title}</h2>
+              <ul className="summary-list">
+                {feed.latestSummary.highlights.map((highlight, idx) => (
+                  <li key={idx}>{highlight}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <nav className="nav-tabs" role="tablist" aria-label="Match sections">
             {(
               [
                 ['feed', 'Feed'],
                 ['predict', 'Predict'],
+                ['ask', 'Ask'],
                 ['chat', 'Chat'],
-                ['board', 'Leaders'],
+                ['board', 'Board'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -352,6 +409,7 @@ export function App() {
                 <ol className="ball-list">
                   {recentBalls.map((ball) => {
                     const badge = formatBallBadge(ball);
+                    const commentary = feed.commentaryBySeq[ball.seq];
                     return (
                       <li key={ball.seq} className="ball-item">
                         <span className="ball-over">
@@ -363,6 +421,17 @@ export function App() {
                             {ball.bowler} to {ball.batter}
                           </strong>
                           <span>{describeBall(ball)}</span>
+                          {commentary && (
+                            <p className="ball-commentary">
+                              <span
+                                className={commentary.isAi ? 'tag-ai' : 'tag-template'}
+                                aria-label={commentary.isAi ? 'AI commentary' : 'Template commentary'}
+                              >
+                                {commentary.isAi ? 'AI' : 'Auto'}
+                              </span>{' '}
+                              {commentary.text}
+                            </p>
+                          )}
                         </div>
                         <span className="ball-seq">#{ball.seq}</span>
                       </li>
@@ -424,6 +493,76 @@ export function App() {
                     {predSubmitting ? 'Submitting…' : `Lock Over ${nextOpenOver.over} prediction`}
                   </button>
                 </form>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'ask' && (
+            <section className="card" aria-label="Ask the match">
+              <div className="section-head">
+                <h2>Ask the match</h2>
+                <span className="muted-small">Facts from live DB only</span>
+              </div>
+
+              {!user ? (
+                <p className="muted">Sign in below to ask questions about the match.</p>
+              ) : (
+                <>
+                  <div className="chip-row" aria-label="Example questions">
+                    {[
+                      'Who is the top scorer?',
+                      'What is the run rate?',
+                      'Who is the best bowler?',
+                      'Who will win?',
+                    ].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className="chip"
+                        disabled={askSubmitting}
+                        onClick={() => {
+                          setQuestion(preset);
+                          void submitQuestion(preset);
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <form onSubmit={handleAskSubmit} className="chat-form">
+                    <label className="sr-only" htmlFor="ask-input">
+                      Ask a match question
+                    </label>
+                    <input
+                      id="ask-input"
+                      type="text"
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      placeholder="e.g. Who is the top scorer?"
+                      maxLength={200}
+                    />
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={askSubmitting || question.trim().length < 2}
+                    >
+                      {askSubmitting ? '…' : 'Ask'}
+                    </button>
+                  </form>
+
+                  {askError && (
+                    <p className="error chat-error" role="alert">
+                      {askError}
+                    </p>
+                  )}
+
+                  {askAnswer && (
+                    <div className="ask-answer" role="status" aria-live="polite">
+                      {askAnswer}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           )}
