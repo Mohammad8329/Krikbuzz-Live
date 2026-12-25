@@ -6,11 +6,11 @@ import { AuthModal } from './components/AuthModal';
 import { ChatTab } from './components/ChatTab';
 import { FeedTab } from './components/FeedTab';
 import { LeaderboardTab } from './components/LeaderboardTab';
+import { NavBar, type ActiveTab, type NavItem } from './components/NavBar';
 import { PredictTab } from './components/PredictTab';
 import { ScoreboardCard } from './components/ScoreboardCard';
+import { getTeamCode, TeamLogo } from './components/TeamLogo';
 import { useMatchFeed } from './hooks/useMatchFeed';
-
-type ActiveTab = 'feed' | 'predict' | 'ask' | 'chat' | 'board' | 'admin';
 
 const DEMO_MATCH_ID = 'demo';
 const MAX_FEED_ITEMS = 50;
@@ -35,8 +35,8 @@ export function App() {
 
   const isAdmin = user?.role === 'admin';
 
-  const tabItems = useMemo(() => {
-    const base: Array<{ key: ActiveTab; label: string }> = [
+  const navItems: NavItem[] = useMemo(() => {
+    const base: NavItem[] = [
       { key: 'feed', label: 'Feed' },
       { key: 'predict', label: 'Predict' },
       { key: 'ask', label: 'Ask' },
@@ -90,18 +90,6 @@ export function App() {
     }
   }
 
-  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, current: ActiveTab) {
-    const idx = tabItems.findIndex((t) => t.key === current);
-    if (idx < 0) return;
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      setActiveTab(tabItems[(idx + 1) % tabItems.length]!.key);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      setActiveTab(tabItems[(idx - 1 + tabItems.length) % tabItems.length]!.key);
-    }
-  }
-
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link">
@@ -111,16 +99,23 @@ export function App() {
       <header className="site-header">
         <div className="header-inner">
           <div className="brand">
-            <img src="/icon.svg" alt="" width={30} height={30} className="brand-icon" />
-            <div>
+            <img src="/icon.svg" alt="" width={28} height={28} className="brand-icon" />
+            <div className="brand-copy">
               <h1>Krikbuzz Live</h1>
-              <p className="brand-sub">
-                {feed.match
-                  ? `${feed.match.teams.home} vs ${feed.match.teams.away}`
-                  : 'Live T20 Match Centre'}
-              </p>
+              {feed.match && (
+                <p className="brand-sub">
+                  {getTeamCode(feed.match.teams.home)} vs {getTeamCode(feed.match.teams.away)} · T20
+                </p>
+              )}
             </div>
           </div>
+
+          <NavBar
+            items={navItems}
+            activeTab={effectiveTab}
+            onSelect={setActiveTab}
+            variant="desktop"
+          />
 
           <div className="header-actions">
             <span
@@ -130,8 +125,7 @@ export function App() {
             >
               {feed.connection === 'live' && '● Live'}
               {feed.connection === 'connecting' && 'Connecting…'}
-              {feed.connection === 'reconnecting' &&
-                `Retry (${feed.reconnectAttempt})`}
+              {feed.connection === 'reconnecting' && `Retry (${feed.reconnectAttempt})`}
               {feed.connection === 'error' && 'Offline'}
             </span>
 
@@ -196,6 +190,7 @@ export function App() {
                 scoreboard={feed.scoreboard}
                 activeInnings={activeInnings}
                 firstInnings={firstInnings}
+                cycleBalls={feed.stream.cycleBalls}
                 lastSeq={feed.stream.lastSeq || feed.match.lastSeq}
                 currentOverNumber={currentOverNumber}
                 currentOverBalls={currentOverBalls}
@@ -211,38 +206,6 @@ export function App() {
                   </ul>
                 </section>
               )}
-
-              <nav
-                id="match-sections"
-                className={`nav-tabs cols-${tabItems.length}`}
-                role="tablist"
-                aria-label="Match sections"
-              >
-                {tabItems.map((tab) => (
-                  <button
-                    key={tab.key}
-                    id={`tab-${tab.key}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveTab === tab.key}
-                    aria-controls={`panel-${tab.key}`}
-                    tabIndex={effectiveTab === tab.key ? 0 : -1}
-                    className={
-                      effectiveTab === tab.key
-                        ? tab.key === 'admin'
-                          ? 'nav-tab active tab-admin'
-                          : 'nav-tab active'
-                        : tab.key === 'admin'
-                          ? 'nav-tab tab-admin'
-                          : 'nav-tab'
-                    }
-                    onClick={() => setActiveTab(tab.key)}
-                    onKeyDown={(e) => handleTabKeyDown(e, tab.key)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </nav>
 
               {effectiveTab === 'feed' && (
                 <FeedTab
@@ -296,14 +259,26 @@ export function App() {
             </div>
 
             <aside className="side-col" aria-label="Match sidebar">
+              <section className="card matchup-card" aria-label="Match fixture">
+                <div className="matchup-team">
+                  <TeamLogo teamName={feed.match.teams.home} size={42} />
+                  <span>{getTeamCode(feed.match.teams.home)}</span>
+                </div>
+                <span className="matchup-vs">VS</span>
+                <div className="matchup-team">
+                  <TeamLogo teamName={feed.match.teams.away} size={42} />
+                  <span>{getTeamCode(feed.match.teams.away)}</span>
+                </div>
+              </section>
+
               <LeaderboardTab entries={feed.leaderboard} currentUserId={user?.id} compact />
 
               <section className="card info-card">
                 <h2>{isAdmin ? 'Admin access' : user ? 'Fan access' : 'Join Krikbuzz Live'}</h2>
                 {isAdmin ? (
                   <p className="muted">
-                    You have admin privileges. Open the <strong>Admin</strong> tab to pause,
-                    resume, or step the live match simulator.
+                    Open the <strong>Admin</strong> tab to pause, resume, or step the live match
+                    simulator.
                   </p>
                 ) : user ? (
                   <p className="muted">
@@ -329,6 +304,13 @@ export function App() {
           </div>
         )}
       </main>
+
+      <NavBar
+        items={navItems}
+        activeTab={effectiveTab}
+        onSelect={setActiveTab}
+        variant="mobile"
+      />
 
       <AuthModal
         open={authModalOpen}
