@@ -1,4 +1,4 @@
-export type ActiveTab = 'feed' | 'predict' | 'ask' | 'chat' | 'board' | 'admin';
+export type ActiveTab = 'feed' | 'predict' | 'chat' | 'board' | 'admin';
 
 export interface NavItem {
   key: ActiveTab;
@@ -25,13 +25,6 @@ function NavIcon({ tab }: { tab: ActiveTab }) {
       return (
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M12 3l2.6 5.3 5.9.8-4.3 4.1 1 5.8L12 16.3 6.8 19l1-5.8L3.5 9.1l5.9-.8z" />
-        </svg>
-      );
-    case 'ask':
-      return (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="M20 20l-4-4" />
         </svg>
       );
     case 'chat':

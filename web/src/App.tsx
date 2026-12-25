@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { getNextOpenOver, type PublicUser } from '@krikbuzz/shared';
 import { AdminPanel } from './components/AdminPanel';
-import { AskTab } from './components/AskTab';
+import { AskWidget } from './components/AskWidget';
 import { AuthModal } from './components/AuthModal';
 import { ChatTab } from './components/ChatTab';
 import { FeedTab } from './components/FeedTab';
@@ -41,7 +41,6 @@ export function App() {
     const base: NavItem[] = [
       { key: 'feed', label: 'Feed' },
       { key: 'predict', label: 'Predict' },
-      { key: 'ask', label: 'Ask' },
       { key: 'chat', label: 'Chat' },
       { key: 'board', label: 'Board' },
     ];
@@ -221,14 +220,6 @@ export function App() {
                 />
               )}
 
-              {effectiveTab === 'ask' && (
-                <AskTab
-                  matchId={DEMO_MATCH_ID}
-                  token={token}
-                  onRequestAuth={() => setAuthModalOpen(true)}
-                />
-              )}
-
               {effectiveTab === 'chat' && (
                 <ChatTab
                   matchId={DEMO_MATCH_ID}
@@ -311,6 +302,18 @@ export function App() {
         activeTab={effectiveTab}
         onSelect={setActiveTab}
         variant="mobile"
+      />
+
+      <AskWidget
+        matchId={DEMO_MATCH_ID}
+        matchBadge={
+          feed.match
+            ? `${getTeamCode(feed.match.teams.home)} vs ${getTeamCode(feed.match.teams.away)} · ${feed.match.status === 'paused' ? 'PAUSED' : 'LIVE'}`
+            : undefined
+        }
+        token={token}
+        avoidChatComposer={effectiveTab === 'chat'}
+        onRequestAuth={() => setAuthModalOpen(true)}
       />
 
       <AuthModal
