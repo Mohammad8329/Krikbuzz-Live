@@ -2,6 +2,10 @@
   color-scheme: light;
   --bg: #eef2f6;
   --surface: #ffffff;
+  --surface-soft: #f8fafc;
+  --row-border: #eef2f6;
+  --selected-bg: #eef2ff;
+  --selected-text: #3730a3;
   --navy: #142235;
   --navy-elev: #1e2d44;
   --nav-dark: #1d222c;
@@ -27,6 +31,33 @@
   --wicket-bg: #e11d48;
   --extra-bg: #d97706;
   --dot-bg: #e2e8f0;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b111b;
+  --surface: #131c2b;
+  --surface-soft: #192438;
+  --row-border: rgba(255, 255, 255, 0.07);
+  --selected-bg: rgba(124, 140, 255, 0.18);
+  --selected-text: #c7d2fe;
+  --navy: #0f172a;
+  --navy-elev: #1e293b;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --border: rgba(255, 255, 255, 0.1);
+  --accent: #14b8a6;
+  --accent-dark: #0d9488;
+  --admin-accent: #f59e0b;
+  --admin-bg: rgba(245, 158, 11, 0.18);
+  --danger: #f87171;
+  --ok-bg: rgba(16, 185, 129, 0.14);
+  --ok-text: #6ee7b7;
+  --err-bg: rgba(220, 38, 38, 0.16);
+  --err-text: #fca5a5;
+  --warn-bg: rgba(245, 158, 11, 0.16);
+  --warn-text: #fde68a;
+  --dot-bg: #273449;
 }
 
 * {
@@ -138,6 +169,30 @@ body {
 .conn-error {
   background: rgba(248, 113, 113, 0.22);
   color: #fca5a5;
+}
+
+.theme-toggle-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.theme-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.theme-toggle-btn:focus-visible {
+  outline: 2px solid var(--nav-active);
+  outline-offset: 2px;
 }
 
 .avatar-trigger {
@@ -504,14 +559,14 @@ body {
   color: #ffffff;
 }
 
-/* "This over:" white strip */
+/* "This over:" strip */
 .this-over-bar {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   padding: 0.65rem 0.95rem;
-  background: #ffffff;
-  border-bottom: 1px solid #eef2f6;
+  background: var(--surface);
+  border-bottom: 1px solid var(--row-border);
   overflow-x: auto;
 }
 
@@ -557,7 +612,7 @@ body {
 /* Mini Batter/Bowler Table */
 .mini-stats-card {
   padding: 0.55rem 0.95rem 0.7rem;
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .mini-table {
@@ -600,8 +655,8 @@ body {
   gap: 0.4rem;
   margin: 0.4rem 0;
   padding: 0.35rem 0;
-  border-top: 1px solid #eef2f6;
-  border-bottom: 1px solid #eef2f6;
+  border-top: 1px solid var(--row-border);
+  border-bottom: 1px solid var(--row-border);
   font-size: 0.76rem;
   color: var(--muted);
 }
@@ -625,7 +680,7 @@ body {
   gap: 0.35rem;
   font-weight: 800;
   font-size: 0.86rem;
-  color: var(--navy);
+  color: var(--text);
 }
 
 .matchup-vs {
@@ -709,7 +764,7 @@ body {
   align-items: start;
   gap: 0.65rem;
   padding: 0.6rem 0;
-  border-top: 1px solid #eef2f6;
+  border-top: 1px solid var(--row-border);
 }
 
 .ball-item:first-child {
@@ -846,7 +901,7 @@ body {
   border-radius: 9px;
   font-size: 0.95rem;
   color: var(--text);
-  background: #fff;
+  background: var(--surface-soft);
 }
 
 .field input:focus-visible,
@@ -886,8 +941,8 @@ a:focus-visible {
 }
 
 .btn-secondary {
-  background: #eff6ff;
-  color: var(--navy);
+  background: var(--surface-soft);
+  color: var(--text);
   border: 1px solid var(--border);
 }
 
@@ -920,7 +975,7 @@ a:focus-visible {
   padding: 0.55rem 0.4rem;
   border-radius: 10px;
   border: 1.5px solid var(--border);
-  background: #fff;
+  background: var(--surface-soft);
   font-weight: 700;
   font-size: 0.88rem;
   cursor: pointer;
@@ -933,9 +988,9 @@ a:focus-visible {
 }
 
 .bucket-option.selected {
-  background: #eef2ff;
+  background: var(--selected-bg);
   border-color: var(--nav-active);
-  color: #3730a3;
+  color: var(--selected-text);
 }
 
 .bucket-option:focus-within {
@@ -1003,7 +1058,7 @@ a:focus-visible {
 .board-table td {
   padding: 0.5rem 0.35rem;
   text-align: left;
-  border-bottom: 1px solid #eef2f6;
+  border-bottom: 1px solid var(--row-border);
 }
 
 .board-table tr:last-child td {
@@ -1016,7 +1071,7 @@ a:focus-visible {
 }
 
 .row-self {
-  background: #eef2ff;
+  background: var(--selected-bg);
 }
 
 .rank-badge {
@@ -1201,9 +1256,9 @@ a:focus-visible {
 }
 
 .tab.active {
-  background: #eef2ff;
+  background: var(--selected-bg);
   border-color: var(--nav-active);
-  color: #3730a3;
+  color: var(--selected-text);
 }
 
 /* Desktop breakpoint: top navbar, hide bottom navbar, 2-column grid */

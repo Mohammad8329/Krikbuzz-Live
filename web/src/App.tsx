@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { getNextOpenOver, type PublicUser } from '@krikbuzz/shared';
 import { AdminPanel } from './components/AdminPanel';
 import { AskWidget } from './components/AskWidget';
@@ -17,6 +17,24 @@ const DEMO_MATCH_ID = 'demo';
 const MAX_FEED_ITEMS = 50;
 const TOKEN_KEY = 'krikbuzz_token';
 const USER_KEY = 'krikbuzz_user';
+const THEME_KEY = 'krikbuzz_theme';
+
+type Theme = 'light' | 'dark';
+
+function readInitialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') {
+      return saved;
+    }
+    if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+  } catch {
+    // Ignore storage/media query errors.
+  }
+  return 'light';
+}
 
 function readStoredUser(): PublicUser | null {
   try {
@@ -32,7 +50,17 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('feed');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [theme]);
   const [user, setUser] = useState<PublicUser | null>(readStoredUser);
 
   const isAdmin = user?.role === 'admin';
@@ -119,6 +147,25 @@ export function App() {
           />
 
           <div className="header-actions">
+            <button
+              type="button"
+              className="theme-toggle-btn"
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            >
+              {theme === 'dark' ? (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
+
             <span
               className={`conn-pill conn-${feed.connection}`}
               role="status"
