@@ -17,11 +17,11 @@ interface AskTurn {
   error?: string;
 }
 
-const STARTER_CHIPS: ReadonlyArray<{ icon: string; label: string; question: string }> = [
-  { icon: '🏏', label: 'Top performer stats', question: 'Who is the top scorer?' },
-  { icon: '📈', label: 'Current run rate', question: 'What is the run rate?' },
-  { icon: '⚡', label: 'Best bowler figures', question: 'Who is the best bowler?' },
-  { icon: '💥', label: 'Boundary breakdown', question: 'How many boundaries?' },
+const STARTER_CHIPS: ReadonlyArray<{ label: string; question: string }> = [
+  { label: 'Top performer stats', question: 'Who is the top scorer?' },
+  { label: 'Current run rate', question: 'What is the run rate?' },
+  { label: 'Best bowler figures', question: 'Who is the best bowler?' },
+  { label: 'Boundary breakdown', question: 'How many boundaries?' },
 ];
 
 export function AskWidget({
@@ -38,7 +38,7 @@ export function AskWidget({
   const [history, setHistory] = useState<AskTurn[]>([]);
 
   const threadRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const turnSeqRef = useRef(0);
 
   useEffect(() => {
@@ -117,6 +117,13 @@ export function AskWidget({
     void submitQuestion(question);
   }
 
+  function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void submitQuestion(question);
+    }
+  }
+
   function toggleOpen() {
     setTeaserDismissed(true);
     setOpen((prev) => !prev);
@@ -133,119 +140,133 @@ export function AskWidget({
         onClick={() => setOpen(false)}
       />
 
-      {/* Popover/Sheet stays mounted so conversation history persists across toggles */}
+      {/* Panel stays mounted so conversation history persists across toggles */}
       <section
         id="ask-popover"
         className={open ? 'ask-popover is-open' : 'ask-popover'}
         role="dialog"
         aria-modal="true"
-        aria-label="Ask the Match AI"
+        aria-label="Match Copilot"
         aria-hidden={!open}
       >
         <div className="ask-sheet-handle" aria-hidden="true" />
 
         <header className="ask-popover-header">
           <div className="ask-popover-title-wrap">
-            <span className="ask-sparkle-badge" aria-hidden="true">
-              ✦
+            <span className="ask-copilot-badge" aria-hidden="true">
+              <img src="/cricket-ball.png" alt="" className="ask-ball-img" />
             </span>
             <div>
-              <h2 className="ask-popover-title">Ask the Match AI</h2>
-              {matchBadge && (
-                <span className="ask-match-pill">
-                  <span className="ask-match-dot" aria-hidden="true" />
-                  {matchBadge}
-                </span>
-              )}
+              <h2 className="ask-popover-title">Match Copilot</h2>
+              <p className="ask-popover-subtitle">Knows live match data</p>
             </div>
           </div>
-          <button
-            type="button"
-            className="ask-minimize-btn"
-            aria-label="Minimize Ask the Match"
-            tabIndex={open ? 0 : -1}
-            onClick={() => setOpen(false)}
-          >
-            ⌄
-          </button>
+
+          <div className="ask-header-actions">
+            {history.length > 0 && (
+              <button
+                type="button"
+                className="ask-icon-btn"
+                aria-label="Start new conversation"
+                title="New conversation"
+                tabIndex={open ? 0 : -1}
+                onClick={() => setHistory([])}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="ask-icon-btn"
+              aria-label="Close Match Copilot"
+              tabIndex={open ? 0 : -1}
+              onClick={() => setOpen(false)}
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+          </div>
         </header>
 
         <div ref={threadRef} className="ask-popover-body">
+          {matchBadge && (
+            <div className="ask-context-pill">
+              <span className="ask-context-dot" aria-hidden="true" />
+              <span className="ask-context-muted">Watching</span>
+              <strong>{matchBadge}</strong>
+            </div>
+          )}
+
           {!token ? (
             <div className="ask-guest-box">
-              <div className="ask-info-box">
-                <span aria-hidden="true">💡</span>
-                <p>
-                  Sign in to ask live stats questions grounded directly in match data.
-                </p>
-              </div>
+              <p className="ask-empty">
+                Sign in to ask live stats questions grounded directly in stored match data.
+              </p>
               <button
                 type="button"
-                className="ask-cta-btn"
+                className="ask-signin-btn"
                 tabIndex={open ? 0 : -1}
                 onClick={onRequestAuth}
               >
-                Sign in to Ask AI →
+                Sign in to Ask Copilot
               </button>
             </div>
           ) : history.length === 0 ? (
-            <>
-              <div className="ask-info-box">
-                <span aria-hidden="true">💡</span>
-                <p>
-                  Ask anything about live score, run rate, batters, bowlers, partnership, or
-                  boundaries.
-                </p>
+            <div className="ask-zero-state">
+              <p className="ask-empty">
+                Ask about the current score, run rate, top scorer, bowler figures, last wicket,
+                partnership, or boundaries.
+              </p>
+              <div className="ask-chips" aria-label="Quick prompts">
+                {STARTER_CHIPS.map((chip) => (
+                  <button
+                    key={chip.question}
+                    type="button"
+                    className="ask-chip"
+                    disabled={submitting}
+                    tabIndex={open ? 0 : -1}
+                    onClick={() => void submitQuestion(chip.question)}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="ask-chips-section">
-                <span className="ask-section-label">Quick Suggestions</span>
-                <div className="ask-chips" aria-label="Example questions">
-                  {STARTER_CHIPS.map((chip) => (
-                    <button
-                      key={chip.question}
-                      type="button"
-                      className="ask-chip"
-                      disabled={submitting}
-                      tabIndex={open ? 0 : -1}
-                      onClick={() => void submitQuestion(chip.question)}
-                    >
-                      <span className="ask-chip-icon" aria-hidden="true">
-                        {chip.icon}
-                      </span>
-                      <span className="ask-chip-text">
-                        <strong>{chip.label}</strong>
-                        <small>{chip.question}</small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </>
+            </div>
           ) : (
             <div className="ask-thread" aria-live="polite">
               {history.map((turn) => (
                 <div key={turn.id} className="ask-turn">
                   <div className="ask-q">{turn.question}</div>
+
                   {turn.answer && (
-                    <div className="ask-a-row">
-                      <span className="ask-ai-dot" aria-hidden="true">
-                        ✦
+                    <div className="ask-a-block">
+                      <span className="ask-ai-avatar" aria-hidden="true">
+                        <img src="/cricket-ball.png" alt="" className="ask-ball-img" />
                       </span>
-                      <div className="ask-a">{turn.answer}</div>
+                      <div className="ask-a-content">
+                        <div className="ask-checks">
+                          <span>✓ Checked current cycle stats</span>
+                        </div>
+                        <p className="ask-a-text">{turn.answer}</p>
+                      </div>
                     </div>
                   )}
+
                   {turn.error && (
                     <div className="ask-err" role="alert">
                       {turn.error}
                     </div>
                   )}
+
                   {!turn.answer && !turn.error && (
-                    <div className="ask-a-row">
-                      <span className="ask-ai-dot" aria-hidden="true">
-                        ✦
+                    <div className="ask-a-block">
+                      <span className="ask-ai-avatar" aria-hidden="true">
+                        <img src="/cricket-ball.png" alt="" className="ask-ball-img" />
                       </span>
-                      <div className="ask-thinking-card" aria-label="Thinking">
+                      <div className="ask-thinking-card" aria-label="Checking live match data">
                         <span className="ask-shimmer-line" />
                         <span className="ask-shimmer-line short" />
                       </div>
@@ -258,34 +279,38 @@ export function AskWidget({
         </div>
 
         {token && (
-          <form onSubmit={handleSubmit} className="ask-popover-composer">
-            <div className="ask-input-wrap">
+          <form onSubmit={handleSubmit} className="ask-composer-wrap">
+            <div className="ask-composer-card">
               <label className="sr-only" htmlFor="ask-widget-input">
-                Ask a match question
+                Ask about match stats, players or score
               </label>
-              <input
+              <textarea
                 ref={inputRef}
                 id="ask-widget-input"
-                type="text"
-                className="ask-input"
+                className="ask-textarea"
+                rows={2}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Ask about live score, stats, batters…"
+                onKeyDown={handleKeyDown}
+                placeholder="Ask about score, stats or players…"
                 maxLength={200}
                 tabIndex={open ? 0 : -1}
               />
-              <span className="ask-input-sparkle" aria-hidden="true">
-                ✦
-              </span>
+              <div className="ask-composer-footer">
+                <span className="ask-composer-hint">Grounded in live DB</span>
+                <button
+                  type="submit"
+                  className="ask-send-circle"
+                  aria-label="Send question"
+                  disabled={submitting || question.trim().length < 2}
+                  tabIndex={open ? 0 : -1}
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 19V5M5 12l7-7 7 7" />
+                  </svg>
+                </button>
+              </div>
             </div>
-            <button
-              type="submit"
-              className="ask-cta-btn"
-              disabled={submitting || question.trim().length < 2}
-              tabIndex={open ? 0 : -1}
-            >
-              {submitting ? 'Checking…' : 'Ask AI →'}
-            </button>
           </form>
         )}
       </section>
@@ -293,11 +318,7 @@ export function AskWidget({
       <div className="ask-fab-row">
         {showTeaser && (
           <div className="ask-teaser-pill">
-            <button
-              type="button"
-              className="ask-teaser-open"
-              onClick={toggleOpen}
-            >
+            <button type="button" className="ask-teaser-open" onClick={toggleOpen}>
               Ask about match stats &amp; players
             </button>
             <button
@@ -314,36 +335,16 @@ export function AskWidget({
         <button
           type="button"
           className={open ? 'ask-fab is-open' : 'ask-fab'}
-          aria-label={open ? 'Close Ask the Match' : 'Open Ask the Match'}
+          aria-label={open ? 'Close Match Copilot' : 'Open Match Copilot'}
           aria-expanded={open}
           aria-controls="ask-popover"
           onClick={toggleOpen}
         >
           <span className="ask-fab-icon ask-fab-sparkle" aria-hidden="true">
-            <svg
-              viewBox="0 0 24 24"
-              width="23"
-              height="23"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
-              <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
-            </svg>
+            <img src="/cricket-ball.png" alt="" className="ask-fab-ball" />
           </span>
           <span className="ask-fab-icon ask-fab-close" aria-hidden="true">
-            <svg
-              viewBox="0 0 24 24"
-              width="22"
-              height="22"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.3"
-              strokeLinecap="round"
-            >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
               <path d="M6 6l12 12M18 6L6 18" />
             </svg>
           </span>
