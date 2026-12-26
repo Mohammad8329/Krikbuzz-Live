@@ -13,6 +13,7 @@ interface ScoreboardCardProps {
   lastSeq: number;
   currentOverNumber: number;
   currentOverBalls: BallRecord[];
+  compact?: boolean;
 }
 
 function getCallout(ball: BallRecord | null): { text: string; tone: string } {
@@ -38,6 +39,7 @@ export function ScoreboardCard({
   lastSeq,
   currentOverNumber,
   currentOverBalls,
+  compact = false,
 }: ScoreboardCardProps) {
   const isPaused = matchStatus === 'paused';
   const ballsRemaining = Math.max(0, 120 - activeInnings.legalBalls);
@@ -133,8 +135,8 @@ export function ScoreboardCard({
         <span className="over-total">= {mini.overRuns}</span>
       </div>
 
-      {/* Compact live Batter / Bowler table (reference image style) */}
-      {(mini.batters.length > 0 || mini.bowler) && (
+      {/* Compact live Batter / Bowler table (shown on Feed view only) */}
+      {!compact && (mini.batters.length > 0 || mini.bowler) && (
         <div className="mini-stats-card">
           {mini.batters.length > 0 && (
             <table className="mini-table">

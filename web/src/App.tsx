@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getNextOpenOver, type PublicUser } from '@krikbuzz/shared';
+import { getNextOpenOver, scorePrediction, type PredictionRecord, type PublicUser } from '@krikbuzz/shared';
 import { AdminPanel } from './components/AdminPanel';
 import { AskWidget } from './components/AskWidget';
 import { AuthModal } from './components/AuthModal';
@@ -101,6 +101,152 @@ export function App() {
   const nextOpenOver = feed.scoreboard
     ? getNextOpenOver(feed.stream.cycleBalls, feed.scoreboard.currentInnings)
     : null;
+
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [pendingPredictions, setPendingPredictions] = useState<PredictionRecord[]>([]);
+  const [predictionNotice, setPredictionNotice] = useState<{
+    key: string;
+    kind: 'exact' | 'adjacent' | 'miss';
+    title: string;
+    detail: string;
+  } | null>(null);
+
+  function handlePredictionLocked(prediction: PredictionRecord) {
+    setPendingPredictions((prev) =>
+      prev.some(
+        (p) =>
+          p.cycle === prediction.cycle &&
+          p.innings === prediction.innings &&
+          p.over === prediction.over,
+      )
+        ? prev
+        : [...prev, prediction],
+    );
+  }
+
+  useEffect(() => {
+    if (!user) {
+      setPendingPredictions([]);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (pendingPredictions.length === 0 || !feed.scoreboard) {
+      return;
+    }
+
+    const currentCycle = feed.scoreboard.cycle;
+    const cycleBalls = feed.stream.cycleBalls;
+    const summaryInnings = feed.latestSummary?.innings;
+
+    const remaining: PredictionRecord[] = [];
+    let latestSettled: {
+      key: string;
+      kind: 'exact' | 'adjacent' | 'miss';
+      title: string;
+      detail: string;
+    } | null = null;
+
+    for (const pred of pendingPredictions) {
+      if (pred.cycle !== currentCycle) {
+        continue;
+      }
+
+      const overBalls = cycleBalls.filter(
+        (b) => b.innings === pred.innings && b.over === pred.over,
+      );
+      const hasSixthLegalBall = overBalls.some((b) => b.legal && b.ball === 6);
+      const hasMovedPastOver = cycleBalls.some(
+        (b) =>
+          b.innings > pred.innings || (b.innings === pred.innings && b.over > pred.over),
+      );
+      const overFinished =
+        hasSixthLegalBall ||
+        hasMovedPastOver ||
+        (summaryInnings === pred.innings && overBalls.length > 0);
+
+      if (!overFinished) {
+        remaining.push(pred);
+        continue;
+      }
+
+      const overRuns = overBalls.reduce((sum, b) => sum + b.runsBat + b.extras, 0);
+      const { actualBucket, points } = scorePrediction(pred.bucket, overRuns);
+      const key = `${pred.cycle}:${pred.innings}:${pred.over}`;
+
+      if (points === 10) {
+        latestSettled = {
+          key,
+          kind: 'exact',
+          title: 'Exact prediction! +10 pts',
+          detail: `Innings ${pred.innings} · Over ${pred.over} scored ${overRuns} runs (${actualBucket}).`,
+        };
+      } else if (points === 3) {
+        latestSettled = {
+          key,
+          kind: 'adjacent',
+          title: 'Close prediction! +3 pts',
+          detail: `Innings ${pred.innings} · Over ${pred.over} scored ${overRuns} runs (${actualBucket}).`,
+        };
+      } else {
+        latestSettled = {
+          key,
+          kind: 'miss',
+          title: 'No points this over (0 pts)',
+          detail: `Innings ${pred.innings} · Over ${pred.over} scored ${overRuns} runs (${actualBucket}), you picked ${pred.bucket}.`,
+        };
+      }
+    }
+
+    if (remaining.length !== pendingPredictions.length) {
+      setPendingPredictions(remaining);
+    }
+    if (latestSettled) {
+      setPredictionNotice(latestSettled);
+    }
+  }, [pendingPredictions, feed.stream.cycleBalls, feed.scoreboard, feed.latestSummary?.innings]);
+
+  useEffect(() => {
+    if (!predictionNotice) return;
+    const timer = window.setTimeout(() => {
+      setPredictionNotice(null);
+    }, 7000);
+    return () => window.clearTimeout(timer);
+  }, [predictionNotice]);
+
+  useEffect(() => {
+    if (effectiveTab !== 'chat') {
+      setShowScrollBottom(false);
+      return;
+    }
+
+    const checkScrollBottom = () => {
+      const doc = document.documentElement;
+      const canScroll = doc.scrollHeight > window.innerHeight + 40;
+      const notAtBottom = doc.scrollHeight - window.scrollY - window.innerHeight > 40;
+      setShowScrollBottom(canScroll && notAtBottom);
+    };
+
+    const rafId = window.requestAnimationFrame(checkScrollBottom);
+    window.addEventListener('scroll', checkScrollBottom, { passive: true });
+    window.addEventListener('resize', checkScrollBottom);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', checkScrollBottom);
+      window.removeEventListener('resize', checkScrollBottom);
+    };
+  }, [effectiveTab, feed.stream.lastSeq]);
+
+  function scrollPageToBottom() {
+    window.scrollTo({
+      top: document.documentElement.scrollHeight,
+      behavior: 'smooth',
+    });
+    const input = document.querySelector<HTMLInputElement>('.chat-composer-input');
+    if (input) {
+      input.focus({ preventScroll: true });
+    }
+  }
 
   function handleAuthenticated(nextToken: string, nextUser: PublicUser) {
     localStorage.setItem(TOKEN_KEY, nextToken);
@@ -248,9 +394,10 @@ export function App() {
                 lastSeq={feed.stream.lastSeq || feed.match.lastSeq}
                 currentOverNumber={currentOverNumber}
                 currentOverBalls={currentOverBalls}
+                compact={effectiveTab !== 'feed'}
               />
 
-              {feed.latestSummary && (
+              {effectiveTab === 'feed' && feed.latestSummary && (
                 <section className="card summary-card" aria-label="Innings summary">
                   <h2>{feed.latestSummary.title}</h2>
                   <ul className="summary-list">
@@ -273,8 +420,10 @@ export function App() {
                 <PredictTab
                   matchId={DEMO_MATCH_ID}
                   token={token}
+                  userRole={user?.role}
                   nextOpenOver={nextOpenOver}
                   onRequestAuth={() => setAuthModalOpen(true)}
+                  onPredictionLocked={handlePredictionLocked}
                 />
               )}
 
@@ -355,6 +504,38 @@ export function App() {
         )}
       </main>
 
+      {predictionNotice && (
+        <div
+          className={`prediction-toast is-${predictionNotice.kind}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="prediction-toast-body">
+            <strong className="prediction-toast-title">{predictionNotice.title}</strong>
+            <p className="prediction-toast-detail">{predictionNotice.detail}</p>
+          </div>
+          <button
+            type="button"
+            className="prediction-toast-close"
+            aria-label="Dismiss prediction notification"
+            onClick={() => setPredictionNotice(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {effectiveTab === 'chat' && showScrollBottom && (
+        <button
+          type="button"
+          className="page-scroll-pill"
+          onClick={scrollPageToBottom}
+          aria-label="Join the chat"
+        >
+          Join the chat ↓
+        </button>
+      )}
+
       <NavBar
         items={navItems}
         activeTab={effectiveTab}
@@ -370,7 +551,7 @@ export function App() {
             : undefined
         }
         token={token}
-        avoidChatComposer={effectiveTab === 'chat'}
+        hidden={effectiveTab === 'chat' || effectiveTab === 'admin'}
         onRequestAuth={() => setAuthModalOpen(true)}
       />
 

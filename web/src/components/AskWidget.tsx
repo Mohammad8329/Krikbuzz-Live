@@ -7,6 +7,7 @@ interface AskWidgetProps {
   matchBadge?: string;
   token: string | null;
   avoidChatComposer?: boolean;
+  hidden?: boolean;
   onRequestAuth: () => void;
 }
 
@@ -29,6 +30,7 @@ export function AskWidget({
   matchBadge,
   token,
   avoidChatComposer = false,
+  hidden = false,
   onRequestAuth,
 }: AskWidgetProps) {
   const [open, setOpen] = useState(false);
@@ -132,7 +134,15 @@ export function AskWidget({
   const showTeaser = !open && !teaserDismissed && history.length === 0;
 
   return (
-    <div className={avoidChatComposer ? 'ask-widget-root avoid-composer' : 'ask-widget-root'}>
+    <div
+      className={[
+        'ask-widget-root',
+        avoidChatComposer ? 'avoid-composer' : '',
+        hidden ? 'is-hidden' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
       {/* Dimmed scrim on mobile when bottom sheet is open */}
       <div
         className={open ? 'ask-sheet-backdrop is-open' : 'ask-sheet-backdrop'}

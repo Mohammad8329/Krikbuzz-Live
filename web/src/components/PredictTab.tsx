@@ -1,22 +1,49 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   PREDICTION_BUCKETS,
   type ErrorResponse,
   type PredictionBucket,
+  type PredictionRecord,
   type PredictionResponse,
+  type UserRole,
 } from '@krikbuzz/shared';
 
 interface PredictTabProps {
   matchId: string;
   token: string | null;
+  userRole?: UserRole;
   nextOpenOver: { innings: 1 | 2; over: number } | null;
   onRequestAuth: () => void;
+  onPredictionLocked?: (prediction: PredictionRecord) => void;
 }
 
-export function PredictTab({ matchId, token, nextOpenOver, onRequestAuth }: PredictTabProps) {
+export function PredictTab({
+  matchId,
+  token,
+  userRole,
+  nextOpenOver,
+  onRequestAuth,
+  onPredictionLocked,
+}: PredictTabProps) {
   const [bucket, setBucket] = useState<PredictionBucket>('6-10');
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  useEffect(() => {
+    setStatus(null);
+  }, [nextOpenOver?.innings, nextOpenOver?.over]);
+
+  useEffect(() => {
+    if (!guideOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setGuideOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [guideOpen]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,6 +70,7 @@ export function PredictTab({ matchId, token, nextOpenOver, onRequestAuth }: Pred
         return;
       }
       const body = (await res.json()) as PredictionResponse;
+      onPredictionLocked?.(body.prediction);
       setStatus({
         kind: 'ok',
         text: `Locked in "${body.prediction.bucket}" for Innings ${body.prediction.innings}, Over ${body.prediction.over}.`,
@@ -58,7 +86,15 @@ export function PredictTab({ matchId, token, nextOpenOver, onRequestAuth }: Pred
     <section id="panel-predict" role="tabpanel" aria-labelledby="tab-predict" className="card">
       <div className="section-head">
         <h2>Predict next over</h2>
-        <span className="muted-small">Exact 10 · Adjacent 3</span>
+        <button
+          type="button"
+          className="predict-guide-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={guideOpen}
+          onClick={() => setGuideOpen(true)}
+        >
+          How it works
+        </button>
       </div>
 
       {!token ? (
@@ -67,6 +103,12 @@ export function PredictTab({ matchId, token, nextOpenOver, onRequestAuth }: Pred
           <button type="button" className="btn-primary" onClick={onRequestAuth}>
             Sign in to predict
           </button>
+        </div>
+      ) : userRole === 'admin' ? (
+        <div className="gate-box">
+          <p className="muted">
+            Admin accounts cannot make predictions or appear on the fan leaderboard.
+          </p>
         </div>
       ) : !nextOpenOver ? (
         <p className="muted">No more overs left to predict in this cycle.</p>
@@ -110,6 +152,72 @@ export function PredictTab({ matchId, token, nextOpenOver, onRequestAuth }: Pred
             {submitting ? 'Submitting…' : `Lock Over ${nextOpenOver.over} prediction`}
           </button>
         </form>
+      )}
+
+      {guideOpen && (
+        <div
+          className="predict-guide-backdrop"
+          role="presentation"
+          onClick={() => setGuideOpen(false)}
+        >
+          <div
+            className="predict-guide-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="predict-guide-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="predict-guide-handle" aria-hidden="true" />
+            <div className="predict-guide-head">
+              <h3 id="predict-guide-title">How Over Predictions Work</h3>
+              <button
+                type="button"
+                className="predict-guide-close"
+                aria-label="Close prediction guide"
+                onClick={() => setGuideOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <ol className="predict-guide-steps">
+              <li>
+                <strong>Pick a runs range:</strong> Choose <strong>0-5</strong>,{' '}
+                <strong>6-10</strong>, or <strong>11+</strong> runs for the next open over
+                (includes bat runs + extras).
+              </li>
+              <li>
+                <strong>Lock before the first ball:</strong> Submit your pick before that over
+                starts. Only one prediction is allowed per over.
+              </li>
+              <li>
+                <strong>Scoring rules:</strong>
+                <ul className="predict-guide-points">
+                  <li>
+                    <strong>+10 pts</strong> — Exact bucket match
+                  </li>
+                  <li>
+                    <strong>+3 pts</strong> — Adjacent bucket (off by 1, e.g. 6-10 vs 0-5)
+                  </li>
+                  <li>
+                    <strong>0 pts</strong> — Miss (off by 2 buckets)
+                  </li>
+                </ul>
+              </li>
+              <li>
+                <strong>Live results:</strong> Once the 6th legal ball is bowled (or the innings
+                ends), your points are scored automatically and you’ll get a notification on any
+                tab.
+              </li>
+            </ol>
+            <button
+              type="button"
+              className="btn-primary btn-block"
+              onClick={() => setGuideOpen(false)}
+            >
+              Got it
+            </button>
+          </div>
+        </div>
       )}
     </section>
   );

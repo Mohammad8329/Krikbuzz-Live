@@ -9,6 +9,10 @@
   pointer-events: none;
 }
 
+.ask-widget-root.is-hidden {
+  display: none;
+}
+
 /* Lift launcher cleanly above Fan Chat composer on small viewports */
 .ask-widget-root.avoid-composer {
   bottom: calc(134px + env(safe-area-inset-bottom));

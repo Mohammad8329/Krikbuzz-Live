@@ -16,8 +16,8 @@ import {
 } from '../lib/chatUtils';
 import './ChatTab.css';
 
-const MAX_CHAT_LEN = 300;
-const SHOW_COUNTER_THRESHOLD = 240;
+const MAX_CHAT_LEN = 4096;
+const SHOW_COUNTER_THRESHOLD = 3800;
 const SCROLL_BOTTOM_THRESHOLD_PX = 40;
 const TOAST_AUTO_CLEAR_MS = 4500;
 
