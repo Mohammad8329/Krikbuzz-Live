@@ -6,6 +6,7 @@ import type { ChatRepository } from './repositories/chatRepository.js';
 import type { MatchRepository } from './repositories/matchRepository.js';
 import type { PredictionRepository } from './repositories/predictionRepository.js';
 import type { UserRepository } from './repositories/userRepository.js';
+import { createAdminUsersRouter } from './routes/adminUsers.js';
 import { createAskRouter } from './routes/ask.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
@@ -56,6 +57,7 @@ export function createApp(deps: AppDependencies): Express {
       jwtSecret: deps.jwtSecret,
       matchRepository: deps.matchRepository,
       predictionRepository: deps.predictionRepository,
+      userRepository: deps.userRepository,
     }),
   );
   app.use(
@@ -65,8 +67,16 @@ export function createApp(deps: AppDependencies): Express {
       matchRepository: deps.matchRepository,
       chatRepository: deps.chatRepository,
       rateLimiter: deps.chatRateLimiter,
+      userRepository: deps.userRepository,
       llmModerationCheck: deps.llmModerationCheck,
       onChat: deps.onChat,
+    }),
+  );
+  app.use(
+    '/api',
+    createAdminUsersRouter({
+      jwtSecret: deps.jwtSecret,
+      userRepository: deps.userRepository,
     }),
   );
   app.use(

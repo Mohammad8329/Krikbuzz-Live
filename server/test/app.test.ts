@@ -48,6 +48,10 @@ function createInMemoryUserRepository(): { repo: UserRepository; byId: Map<strin
       return byEmail.get(email.trim().toLowerCase()) ?? null;
     },
 
+    async findById(id: string): Promise<StoredUser | null> {
+      return byId.get(id) ?? null;
+    },
+
     async create(input: CreateUserInput): Promise<PublicUser> {
       const key = input.email.trim().toLowerCase();
       if (byEmail.has(key)) {
@@ -59,10 +63,11 @@ function createInMemoryUserRepository(): { repo: UserRepository; byId: Map<strin
         passwordHash: input.passwordHash,
         name: input.name.trim(),
         role: input.role,
+        isBanned: false,
       };
       byEmail.set(key, user);
       byId.set(user.id, user);
-      return { id: user.id, email: user.email, name: user.name, role: user.role };
+      return { id: user.id, email: user.email, name: user.name, role: user.role, isBanned: false };
     },
 
     async upsertAdmin(input: UpsertAdminInput): Promise<PublicUser> {
@@ -74,10 +79,40 @@ function createInMemoryUserRepository(): { repo: UserRepository; byId: Map<strin
         passwordHash: input.passwordHash,
         name: input.name.trim(),
         role: 'admin',
+        isBanned: false,
       };
       byEmail.set(key, user);
       byId.set(user.id, user);
-      return { id: user.id, email: user.email, name: user.name, role: user.role };
+      return { id: user.id, email: user.email, name: user.name, role: user.role, isBanned: false };
+    },
+
+    async listFans() {
+      return [...byId.values()]
+        .filter((u) => u.role === 'fan')
+        .map((u) => ({
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          role: 'fan' as const,
+          isBanned: u.isBanned,
+          bannedAt: u.isBanned ? new Date().toISOString() : null,
+        }));
+    },
+
+    async setFanBanned(userId: string, banned: boolean) {
+      const user = byId.get(userId);
+      if (!user || user.role !== 'fan') {
+        return null;
+      }
+      user.isBanned = banned;
+      return {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: 'fan' as const,
+        isBanned: user.isBanned,
+        bannedAt: banned ? new Date().toISOString() : null,
+      };
     },
   };
 
@@ -200,6 +235,7 @@ function createInMemoryPredictionRepository(
       const grouped = new Map<string, { points: number; predictions: number }>();
       for (const p of predictions) {
         if (p.matchId !== matchId) continue;
+        if (usersById.get(p.userId)?.role === 'admin') continue;
         const curr = grouped.get(p.userId) ?? { points: 0, predictions: 0 };
         curr.points += p.points ?? 0;
         curr.predictions += 1;
@@ -682,6 +718,107 @@ describe('HTTP API (Phases 1–4)', () => {
       .send({ question: 'Who will win?' });
     expect(refuseRes.status).toBe(200);
     expect(refuseRes.body.answer).toBe(REFUSAL_MESSAGE);
+  });
+
+  it('blocks admins from predicting and excludes them from the leaderboard', async () => {
+    const adminLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'admin@example.com', password: 'AdminPassword123!' });
+    expect(adminLogin.status).toBe(200);
+    const adminToken = adminLogin.body.token as string;
+    const adminId = adminLogin.body.user.id as string;
+
+    const predRes = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ innings: 1, over: 5, bucket: '6-10' });
+    expect(predRes.status).toBe(403);
+    expect(predRes.body.error).toMatch(/admins cannot make predictions/i);
+
+    const boardRes = await request(app).get('/api/matches/demo/leaderboard');
+    expect(boardRes.status).toBe(200);
+    expect(
+      (boardRes.body.leaderboard as LeaderboardEntry[]).some((entry) => entry.userId === adminId),
+    ).toBe(false);
+  });
+
+  it('allows admin to list, ban, and unban fans while blocking banned fans from login, chat, and predictions', async () => {
+    const fan = await signupFan('banme@example.com', 'Rohan');
+    const fanAuth = `Bearer ${fan.token}`;
+
+    const fanListForbidden = await request(app)
+      .get('/api/admin/users')
+      .set('Authorization', fanAuth);
+    expect(fanListForbidden.status).toBe(403);
+
+    const adminLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'admin@example.com', password: 'AdminPassword123!' });
+    const adminAuth = `Bearer ${adminLogin.body.token as string}`;
+
+    const listRes = await request(app).get('/api/admin/users').set('Authorization', adminAuth);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.fans).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: fan.user.id,
+          email: 'banme@example.com',
+          isBanned: false,
+        }),
+      ]),
+    );
+
+    // Ban the fan
+    const banRes = await request(app)
+      .patch(`/api/admin/users/${fan.user.id}/ban`)
+      .set('Authorization', adminAuth)
+      .send({ banned: true });
+    expect(banRes.status).toBe(200);
+    expect(banRes.body.fan.isBanned).toBe(true);
+
+    // Cannot ban admin account
+    const banAdminRes = await request(app)
+      .patch(`/api/admin/users/${adminLogin.body.user.id as string}/ban`)
+      .set('Authorization', adminAuth)
+      .send({ banned: true });
+    expect(banAdminRes.status).toBe(404);
+
+    // Banned fan blocked from login, chat, and predictions immediately
+    const relogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'banme@example.com', password: 'StrongPassword123!' });
+    expect(relogin.status).toBe(403);
+
+    const blockedChat = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', fanAuth)
+      .send({ text: 'Hello' });
+    expect(blockedChat.status).toBe(403);
+
+    const blockedPred = await request(app)
+      .post('/api/matches/demo/predictions')
+      .set('Authorization', fanAuth)
+      .send({ innings: 1, over: 5, bucket: '0-5' });
+    expect(blockedPred.status).toBe(403);
+
+    // Unban restores access
+    const unbanRes = await request(app)
+      .patch(`/api/admin/users/${fan.user.id}/ban`)
+      .set('Authorization', adminAuth)
+      .send({ banned: false });
+    expect(unbanRes.status).toBe(200);
+    expect(unbanRes.body.fan.isBanned).toBe(false);
+
+    const restoredLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'banme@example.com', password: 'StrongPassword123!' });
+    expect(restoredLogin.status).toBe(200);
+
+    const restoredChat = await request(app)
+      .post('/api/matches/demo/chat')
+      .set('Authorization', fanAuth)
+      .send({ text: 'Back in the game!' });
+    expect(restoredChat.status).toBe(201);
   });
 
   it('returns 404 for unknown /api routes and 400 for malformed JSON', async () => {

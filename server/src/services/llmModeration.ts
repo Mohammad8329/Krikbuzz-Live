@@ -18,7 +18,7 @@ export function createGeminiModerationCheck(
       model,
       systemInstruction: MODERATION_SYSTEM_PROMPT,
       prompt: text,
-      temperature: 0,
+      temperature: 0,  
       maxOutputTokens: 40,
       timeoutMs,
       responseMimeType: 'application/json',

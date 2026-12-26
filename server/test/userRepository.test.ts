@@ -30,7 +30,13 @@ describe('createUserRepository', () => {
       role: 'fan',
     });
 
-    expect(created).toEqual({ id: 'u1', email: 'fan@example.com', name: 'Fan', role: 'fan' });
+    expect(created).toEqual({
+      id: 'u1',
+      email: 'fan@example.com',
+      name: 'Fan',
+      role: 'fan',
+      isBanned: false,
+    });
     expect(query).toHaveBeenCalledWith(expect.stringContaining('$1, $2, $3, $4'), [
       'fan@example.com',
       'hashed',
@@ -70,6 +76,7 @@ describe('createUserRepository', () => {
       passwordHash: 'hash2',
       name: 'Admin',
       role: 'admin',
+      isBanned: false,
     });
     expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining('$1'), ['admin@example.com']);
 
@@ -83,6 +90,7 @@ describe('createUserRepository', () => {
       email: 'admin@example.com',
       name: 'Admin',
       role: 'admin',
+      isBanned: false,
     });
     expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining('ON CONFLICT (email)'), [
       'admin@example.com',

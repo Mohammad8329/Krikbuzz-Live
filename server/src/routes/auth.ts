@@ -89,11 +89,17 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         return;
       }
 
+      if (stored.isBanned) {
+        res.status(403).json({ error: 'Your account has been banned by an admin.' });
+        return;
+      }
+
       const user = {
         id: stored.id,
         email: stored.email,
         name: stored.name,
         role: stored.role,
+        isBanned: false,
       };
       const token = signToken(user, deps.jwtSecret, deps.jwtExpiresIn);
       const body: AuthResponse = { token, user };

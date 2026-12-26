@@ -133,6 +133,7 @@ export function createPredictionRepository(db: Queryable): PredictionRepository 
          FROM predictions p
          INNER JOIN users u ON u.id = p.user_id
          WHERE p.match_id = $1
+           AND u.role <> 'admin'
          GROUP BY u.id, u.name
          ORDER BY points DESC, predictions DESC, u.name ASC
          LIMIT 50`,

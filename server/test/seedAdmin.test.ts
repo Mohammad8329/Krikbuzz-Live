@@ -12,6 +12,9 @@ function createStubRepo() {
     async findByEmail() {
       return null;
     },
+    async findById() {
+      return null;
+    },
     async create() {
       throw new Error('not used');
     },
@@ -22,7 +25,14 @@ function createStubRepo() {
         email: input.email,
         name: input.name,
         role: 'admin',
+        isBanned: false,
       };
+    },
+    async listFans() {
+      return [];
+    },
+    async setFanBanned() {
+      return null;
     },
   };
   return { repo, calls };

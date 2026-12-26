@@ -5,6 +5,24 @@ export interface PublicUser {
   email: string;
   name: string;
   role: UserRole;
+  isBanned?: boolean;
+}
+
+export interface AdminFanEntry {
+  id: string;
+  email: string;
+  name: string;
+  role: 'fan';
+  isBanned: boolean;
+  bannedAt: string | null;
+}
+
+export interface AdminFansResponse {
+  fans: AdminFanEntry[];
+}
+
+export interface BanFanResponse {
+  fan: AdminFanEntry;
 }
 
 export interface HealthResponse {

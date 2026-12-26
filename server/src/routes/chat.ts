@@ -4,12 +4,13 @@ import type { ChatMessage, ChatResponse } from '@krikbuzz/shared';
 import { createRequireAuth } from '../auth/middleware.js';
 import type { ChatRepository } from '../repositories/chatRepository.js';
 import type { MatchRepository } from '../repositories/matchRepository.js';
+import type { UserRepository } from '../repositories/userRepository.js';
 import { moderateMessage, type LlmModerationCheck } from '../services/moderation.js';
 import type { RateLimiter } from '../services/rateLimiter.js';
 import { asyncHandler } from './utils.js';
 
 const chatBodySchema = z.object({
-  text: z.string().trim().min(1, 'Message cannot be empty').max(300, 'Message max length is 300 characters'),
+  text: z.string().trim().min(1, 'Message cannot be empty').max(4096, 'Message max length is 4096 characters'),
 });
 
 export interface ChatRouterDeps {
@@ -17,6 +18,7 @@ export interface ChatRouterDeps {
   matchRepository: MatchRepository;
   chatRepository: ChatRepository;
   rateLimiter: RateLimiter;
+  userRepository?: UserRepository;
   llmModerationCheck?: LlmModerationCheck;
   onChat?: (message: ChatMessage) => void;
 }
@@ -29,6 +31,14 @@ export function createChatRouter(deps: ChatRouterDeps): Router {
     '/matches/:id/chat',
     requireAuth,
     asyncHandler(async (req, res) => {
+      if (deps.userRepository) {
+        const storedUser = await deps.userRepository.findById(req.user!.id);
+        if (storedUser?.isBanned) {
+          res.status(403).json({ error: 'Your account has been banned by an admin.' });
+          return;
+        }
+      }
+
       const parsed = chatBodySchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({

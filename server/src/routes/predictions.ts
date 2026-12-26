@@ -12,6 +12,7 @@ import {
   DuplicatePredictionError,
   type PredictionRepository,
 } from '../repositories/predictionRepository.js';
+import type { UserRepository } from '../repositories/userRepository.js';
 import { asyncHandler } from './utils.js';
 
 const predictionSchema = z.object({
@@ -24,6 +25,7 @@ export interface PredictionsRouterDeps {
   jwtSecret: string;
   matchRepository: MatchRepository;
   predictionRepository: PredictionRepository;
+  userRepository?: UserRepository;
 }
 
 export function createPredictionsRouter(deps: PredictionsRouterDeps): Router {
@@ -34,6 +36,19 @@ export function createPredictionsRouter(deps: PredictionsRouterDeps): Router {
     '/matches/:id/predictions',
     requireAuth,
     asyncHandler(async (req, res) => {
+      if (req.user!.role === 'admin') {
+        res.status(403).json({ error: 'Admins cannot make predictions' });
+        return;
+      }
+
+      if (deps.userRepository) {
+        const storedUser = await deps.userRepository.findById(req.user!.id);
+        if (storedUser?.isBanned) {
+          res.status(403).json({ error: 'Your account has been banned by an admin.' });
+          return;
+        }
+      }
+
       const parsed = predictionSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({

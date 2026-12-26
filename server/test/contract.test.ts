@@ -41,6 +41,9 @@ function buildContractApp() {
     async findByEmail(email) {
       return [...users.values()].find((u) => u.email === email.trim().toLowerCase()) ?? null;
     },
+    async findById(id) {
+      return users.get(id) ?? null;
+    },
     async create(input): Promise<PublicUser> {
       const email = input.email.trim().toLowerCase();
       if ([...users.values()].some((u) => u.email === email)) throw new DuplicateEmailError();
@@ -50,9 +53,10 @@ function buildContractApp() {
         passwordHash: input.passwordHash,
         name: input.name,
         role: input.role,
+        isBanned: false,
       };
       users.set(stored.id, stored);
-      return { id: stored.id, email: stored.email, name: stored.name, role: stored.role };
+      return { id: stored.id, email: stored.email, name: stored.name, role: stored.role, isBanned: false };
     },
     async upsertAdmin(input): Promise<PublicUser> {
       const stored: StoredUser = {
@@ -61,9 +65,35 @@ function buildContractApp() {
         passwordHash: input.passwordHash,
         name: input.name,
         role: 'admin',
+        isBanned: false,
       };
       users.set(stored.id, stored);
-      return { id: stored.id, email: stored.email, name: stored.name, role: stored.role };
+      return { id: stored.id, email: stored.email, name: stored.name, role: stored.role, isBanned: false };
+    },
+    async listFans() {
+      return [...users.values()]
+        .filter((u) => u.role === 'fan')
+        .map((u) => ({
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          role: 'fan' as const,
+          isBanned: u.isBanned,
+          bannedAt: null,
+        }));
+    },
+    async setFanBanned(userId, banned) {
+      const user = users.get(userId);
+      if (!user || user.role !== 'fan') return null;
+      user.isBanned = banned;
+      return {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: 'fan' as const,
+        isBanned: user.isBanned,
+        bannedAt: banned ? new Date().toISOString() : null,
+      };
     },
   };
 
