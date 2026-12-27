@@ -29,6 +29,6 @@ Check: "who is the top scorer?" matches the database; "who will win?" is refused
 Check: a client on instance B gets balls produced by instance A.
 
 ## Phase 7: submit (Sun 27, finish by evening)
-- [ ] README: setup, .env.example, test logins (fan and admin), feature status, AI usage log
-- [ ] ARCHITECTURE.md matches what was actually built
+- [x] README: setup, .env.example, test logins (fan and admin), feature status, AI usage log
+- [x] ARCHITECTURE.md matches what was actually built
 - [ ] No secrets in git history; live link works in incognito; host stays up until 31 Jan
